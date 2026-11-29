@@ -14,6 +14,7 @@ import { HireModal } from './components/Modals/HireModal';
 import { Project } from './types';
 import { Info } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { Analytics } from '@vercel/analytics/react';
 
 export const App: React.FC = () => {
   // Modal & Selection States
@@ -134,6 +135,8 @@ export const App: React.FC = () => {
           </motion.div>
         )}
       </AnimatePresence>
+      {/* Vercel Analytics */}
+      <Analytics />
     </div>
   );
 };
