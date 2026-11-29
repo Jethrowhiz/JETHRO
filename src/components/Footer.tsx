@@ -23,6 +23,7 @@ export const Footer: React.FC = () => {
             <ul className="flex items-center gap-6 sm:gap-8 text-xs sm:text-sm font-medium text-gray-600">
               <li><a href="#home" className="hover:text-gray-950 transition-colors py-1 inline-block">Home</a></li>
               <li><a href="#projects" className="hover:text-gray-950 transition-colors py-1 inline-block">Projects</a></li>
+              <li><a href="#ebooks" className="hover:text-gray-950 transition-colors py-1 inline-block">E-books</a></li>
               <li><a href="#contact" className="hover:text-gray-950 transition-colors py-1 inline-block">Contact</a></li>
             </ul>
           </nav>

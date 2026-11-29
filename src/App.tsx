@@ -4,6 +4,7 @@ import { Navbar } from './components/Navbar';
 import { Hero } from './components/Hero';
 import { HighlightsStrip } from './components/HighlightsStrip';
 import { Projects } from './components/Projects';
+import { Ebooks } from './components/Ebooks';
 import { FindMeOnline } from './components/FindMeOnline';
 import { Contact } from './components/Contact';
 import { Footer } from './components/Footer';
@@ -11,6 +12,7 @@ import { AboutModal } from './components/Modals/AboutModal';
 import { ProjectModal } from './components/Modals/ProjectModal';
 import { SuccessModal } from './components/Modals/SuccessModal';
 import { HireModal } from './components/Modals/HireModal';
+import { EbookModal, Ebook } from './components/Modals/EbookModal';
 import { Project } from './types';
 import { Info } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -23,6 +25,8 @@ export const App: React.FC = () => {
   const [projectModalTab, setProjectModalTab] = useState<'preview' | 'code'>('preview');
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [hireModalOpen, setHireModalOpen] = useState(false);
+  const [selectedEbook, setSelectedEbook] = useState<Ebook | null>(null);
+  const [ebookModalOpen, setEbookModalOpen] = useState(false);
   const [successModalOpen, setSuccessModalOpen] = useState(false);
   const [successSender, setSuccessSender] = useState('');
   const [successChannel, setSuccessChannel] = useState('WhatsApp');
@@ -52,6 +56,11 @@ export const App: React.FC = () => {
     setProjectModalOpen(true);
   };
 
+  const handleOpenEbook = (ebook: Ebook) => {
+    setSelectedEbook(ebook);
+    setEbookModalOpen(true);
+  };
+
   const handleContactSuccess = (name: string, channel: string = 'WhatsApp') => {
     setSuccessSender(name);
     setSuccessChannel(channel);
@@ -79,6 +88,9 @@ export const App: React.FC = () => {
 
         {/* 3. Selected Projects ("Things I have built") */}
         <Projects onOpenPreview={handleOpenPreview} onOpenCode={handleOpenCode} />
+
+        {/* 3.5 E-books Section */}
+        <Ebooks onOpenEbook={handleOpenEbook} />
 
         {/* 4. Find Me Online */}
         <FindMeOnline />
@@ -112,6 +124,12 @@ export const App: React.FC = () => {
         isOpen={hireModalOpen}
         onClose={() => setHireModalOpen(false)}
         onSuccess={handleContactSuccess}
+      />
+
+      <EbookModal
+        isOpen={ebookModalOpen}
+        ebook={selectedEbook}
+        onClose={() => setEbookModalOpen(false)}
       />
 
       <SuccessModal

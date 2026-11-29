@@ -13,7 +13,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenHire }) => {
 
   useEffect(() => {
     const handleScroll = () => {
-      const sections = ['home', 'projects', 'contact'];
+      const sections = ['home', 'projects', 'ebooks', 'contact'];
       const scrollPos = window.scrollY + 200;
 
       for (const sectionId of sections) {
@@ -36,6 +36,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenHire }) => {
   const navLinks = [
     { label: 'Home', href: '#home', id: 'home' },
     { label: 'Projects', href: '#projects', id: 'projects' },
+    { label: 'E-books', href: '#ebooks', id: 'ebooks' },
     { label: 'Contact', href: '#contact', id: 'contact' },
   ];
 
