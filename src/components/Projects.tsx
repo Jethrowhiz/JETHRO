@@ -219,17 +219,19 @@ export const Projects: React.FC<ProjectsProps> = ({ onOpenPreview }) => {
           </AnimatePresence>
         </div>
 
-        {/* Centered "All projects >" Action Link below the grid */}
-        <div className="flex justify-center mt-8 sm:mt-10">
-          <button
-            type="button"
-            onClick={() => setShowAll(!showAll)}
-            className="inline-flex items-center gap-1 text-sm sm:text-base font-semibold text-[#8B1E13] hover:text-[#70160D] transition-colors group cursor-pointer"
-          >
-            <span>{showAll ? 'Show fewer projects' : 'All projects'}</span>
-            <span className="text-lg leading-none transition-transform duration-200 group-hover:translate-x-0.5">&rsaquo;</span>
-          </button>
-        </div>
+        {/* Centered "All projects >" Action Link below the grid (shown when more than 3 projects exist) */}
+        {projectsData.length > 3 && (
+          <div className="flex justify-center mt-8 sm:mt-10">
+            <button
+              type="button"
+              onClick={() => setShowAll(!showAll)}
+              className="inline-flex items-center gap-1 text-sm sm:text-base font-semibold text-[#8B1E13] hover:text-[#70160D] transition-colors group cursor-pointer"
+            >
+              <span>{showAll ? 'Show fewer projects' : 'All projects'}</span>
+              <span className="text-lg leading-none transition-transform duration-200 group-hover:translate-x-0.5">&rsaquo;</span>
+            </button>
+          </div>
+        )}
 
       </div>
     </section>
