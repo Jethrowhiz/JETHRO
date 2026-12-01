@@ -1,6 +1,7 @@
-import React from 'react';
-import { X, Check, BookOpen, ArrowRight } from 'lucide-react';
+import React, { useState } from 'react';
+import { X, Check, BookOpen, ArrowRight, ShieldCheck, CreditCard, Loader2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { initializePaystackPayment } from '../../utils/paystack';
 
 export interface Ebook {
   id: string;
@@ -10,9 +11,12 @@ export interface Ebook {
   pages: number;
   readers: number | string;
   price: string;
+  amountInKobo?: number;
   coverImg: string;
   synopsis: string;
   keyTopics: string[];
+  paystackPaymentLink?: string;
+  paystackPublicKey?: string;
 }
 
 interface EbookModalProps {
@@ -26,11 +30,62 @@ export const EbookModal: React.FC<EbookModalProps> = ({
   isOpen,
   onClose,
 }) => {
+  const [email, setEmail] = useState('');
+  const [isPaying, setIsPaying] = useState(false);
+  const [paymentSuccess, setPaymentSuccess] = useState(false);
+  const [paymentReference, setPaymentReference] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
   if (!ebook) return null;
+
+  const handlePaystackPayment = async () => {
+    setErrorMsg('');
+    if (!email.trim() || !email.includes('@')) {
+      setErrorMsg('Please enter your email address to receive the e-book.');
+      return;
+    }
+
+    setIsPaying(true);
+
+    try {
+      const publicKey =
+        ebook.paystackPublicKey ||
+        (import.meta as any).env?.VITE_PAYSTACK_PUBLIC_KEY;
+      const paymentUrl =
+        (import.meta as any).env?.VITE_PAYSTACK_PAYMENT_URL ||
+        ebook.paystackPaymentLink;
+
+      // If a dedicated Paystack Payment Page URL is configured and no inline key:
+      if ((!publicKey || publicKey.includes('placeholder')) && paymentUrl && !paymentUrl.includes('placeholder')) {
+        const urlWithEmail = `${paymentUrl}${paymentUrl.includes('?') ? '&' : '?'}email=${encodeURIComponent(email)}`;
+        window.open(urlWithEmail, '_blank');
+        setIsPaying(false);
+        return;
+      }
+
+      await initializePaystackPayment({
+        email,
+        amountInKobo: ebook.amountInKobo || 500000,
+        bookTitle: ebook.title,
+        publicKey,
+        onSuccess: (ref) => {
+          setIsPaying(false);
+          setPaymentReference(ref);
+          setPaymentSuccess(true);
+        },
+        onClose: () => {
+          setIsPaying(false);
+        },
+      });
+    } catch (err: any) {
+      setIsPaying(false);
+      setErrorMsg(err.message || 'Payment initialization failed. Please try again.');
+    }
+  };
 
   const handleGetViaWhatsApp = () => {
     const text = encodeURIComponent(
-      `Hi Jethro, I would like to get a copy of your e-book "${ebook.title}". Please send me the payment and download details.`
+      `Hi Jethro, I would like to get a copy of your e-book "${ebook.title}" (${ebook.price}). Please share payment details.`
     );
     const isMobile =
       typeof navigator !== 'undefined' &&
@@ -50,12 +105,12 @@ export const EbookModal: React.FC<EbookModalProps> = ({
     }
   };
 
-  const handleGetViaEmail = () => {
-    const subject = encodeURIComponent(`E-book Order: ${ebook.title}`);
-    const body = encodeURIComponent(
-      `Hi Jethro,\n\nI would like to purchase your e-book "${ebook.title}" (${ebook.price}).\n\nPlease let me know how to proceed with payment and receiving the digital copy.\n\nThank you!`
-    );
-    window.location.href = `mailto:jethrosamson13@gmail.com?subject=${subject}&body=${body}`;
+  const handleResetAndClose = () => {
+    setPaymentSuccess(false);
+    setPaymentReference('');
+    setEmail('');
+    setErrorMsg('');
+    onClose();
   };
 
   return (
@@ -67,7 +122,7 @@ export const EbookModal: React.FC<EbookModalProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={onClose}
+            onClick={handleResetAndClose}
             className="fixed inset-0 bg-black/60 backdrop-blur-sm"
           />
 
@@ -87,7 +142,7 @@ export const EbookModal: React.FC<EbookModalProps> = ({
               </div>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleResetAndClose}
                 className="p-1.5 sm:p-2 -mr-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors cursor-pointer"
                 aria-label="Close dialog"
               >
@@ -95,85 +150,154 @@ export const EbookModal: React.FC<EbookModalProps> = ({
               </button>
             </div>
 
-            {/* Body */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 pt-5 sm:pt-6 items-start">
-              
-              {/* Cover Column */}
-              <div className="sm:col-span-5 flex flex-col items-center">
-                <div className="w-full max-w-[200px] aspect-[2/3] rounded-xl overflow-hidden shadow-[0_16px_36px_-8px_rgba(0,0,0,0.35)] border border-gray-900/10 bg-gray-900">
-                  <img
-                    src={ebook.coverImg}
-                    alt={ebook.title}
-                    className="w-full h-full object-cover"
-                  />
+            {/* Success State View */}
+            {paymentSuccess ? (
+              <div className="py-8 text-center flex flex-col items-center">
+                <div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mb-4">
+                  <Check className="w-7 h-7 stroke-[2.5]" />
                 </div>
-                <div className="mt-3 text-center">
-                  <div className="text-xl font-extrabold text-[#111827]">
-                    {ebook.price}
-                  </div>
-                  <div className="text-xs text-gray-500 mt-0.5">
-                    Instant Digital PDF / ePub
-                  </div>
-                </div>
-              </div>
-
-              {/* Details Column */}
-              <div className="sm:col-span-7 flex flex-col">
-                <h3 className="text-xl sm:text-2xl font-bold text-[#111827] tracking-tight leading-tight">
-                  {ebook.title}
+                <h3 className="text-2xl font-bold text-[#111827] mb-2">
+                  Payment Confirmed!
                 </h3>
-                <p className="text-xs sm:text-sm text-[#8B1E13] font-medium mt-1 leading-snug">
-                  {ebook.subtitle}
+                <p className="text-xs text-gray-400 font-mono mb-3">
+                  Ref: {paymentReference}
                 </p>
-                <div className="text-xs text-gray-500 mt-1 mb-4">
-                  By {ebook.author} · {ebook.pages} pages · {ebook.readers} readers
-                </div>
-
-                <p className="text-xs sm:text-sm text-gray-600 leading-relaxed mb-4">
-                  {ebook.synopsis}
+                <p className="text-sm text-gray-600 max-w-md mx-auto leading-relaxed mb-6">
+                  Thank you! Your payment of <strong>{ebook.price}</strong> for <strong>{ebook.title}</strong> was successful. Your copy has been dispatched to <strong>{email}</strong>.
                 </p>
 
-                {/* Key Insights */}
-                <div className="p-3.5 sm:p-4 rounded-2xl bg-gray-50 border border-gray-100 mb-5">
-                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-2">
-                    Inside this book
-                  </h4>
-                  <ul className="space-y-1.5">
-                    {ebook.keyTopics.map((topic, idx) => (
-                      <li key={idx} className="flex items-start gap-2 text-xs text-gray-700">
-                        <Check className="w-3.5 h-3.5 text-[#8B1E13] flex-shrink-0 mt-0.5" />
-                        <span>{topic}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                {/* Actions */}
-                <div className="flex flex-col sm:flex-row items-center gap-2.5 pt-1">
+                <div className="flex flex-col sm:flex-row gap-3 w-full max-w-xs">
+                  <button
+                    type="button"
+                    onClick={handleResetAndClose}
+                    className="w-full inline-flex items-center justify-center px-6 py-3 rounded-full text-xs sm:text-sm font-semibold bg-[#70160D] text-white hover:bg-[#59120A] transition-all cursor-pointer"
+                  >
+                    <span>Done</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleGetViaWhatsApp}
-                    className="w-full inline-flex items-center justify-center gap-2 py-3 px-5 rounded-full text-xs sm:text-sm font-semibold bg-[#70160D] text-white hover:bg-[#59120A] shadow-sm transition-all cursor-pointer"
+                    className="w-full inline-flex items-center justify-center px-6 py-3 rounded-full text-xs sm:text-sm font-semibold bg-gray-100 text-gray-800 hover:bg-gray-200 transition-all cursor-pointer"
                   >
-                    <span>Get on WhatsApp</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleGetViaEmail}
-                    className="w-full sm:w-auto inline-flex items-center justify-center py-3 px-5 rounded-full text-xs sm:text-sm font-semibold bg-gray-100 text-gray-800 hover:bg-gray-200 transition-all cursor-pointer"
-                  >
-                    <span>Order via Email</span>
+                    <span>Chat on WhatsApp</span>
                   </button>
                 </div>
               </div>
+            ) : (
+              /* Normal Purchase View */
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 pt-5 sm:pt-6 items-start">
+                
+                {/* Cover Column */}
+                <div className="sm:col-span-5 flex flex-col items-center">
+                  <div className="w-full max-w-[200px] aspect-[2/3] rounded-xl overflow-hidden shadow-[0_16px_36px_-8px_rgba(0,0,0,0.35)] border border-gray-900/10 bg-gray-900">
+                    <img
+                      src={ebook.coverImg}
+                      alt={ebook.title}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="mt-3 text-center">
+                    <div className="text-2xl font-extrabold text-[#111827]">
+                      {ebook.price}
+                    </div>
+                    <div className="text-xs text-gray-500 mt-0.5">
+                      Instant Digital Download
+                    </div>
+                  </div>
+                </div>
 
-            </div>
+                {/* Details Column */}
+                <div className="sm:col-span-7 flex flex-col">
+                  <h3 className="text-xl sm:text-2xl font-bold text-[#111827] tracking-tight leading-tight">
+                    {ebook.title}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-[#8B1E13] font-medium mt-1 leading-snug">
+                    {ebook.subtitle}
+                  </p>
+                  <div className="text-xs text-gray-500 mt-1 mb-3">
+                    By {ebook.author} · {ebook.pages} pages · {ebook.readers} readers
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-gray-600 leading-relaxed mb-4">
+                    {ebook.synopsis}
+                  </p>
+
+                  {/* Key Insights */}
+                  <div className="p-3 sm:p-3.5 rounded-2xl bg-gray-50 border border-gray-100 mb-4">
+                    <h4 className="text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">
+                      Inside this book
+                    </h4>
+                    <ul className="space-y-1">
+                      {ebook.keyTopics.map((topic, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5 text-xs text-gray-700">
+                          <Check className="w-3.5 h-3.5 text-[#8B1E13] flex-shrink-0 mt-0.5" />
+                          <span>{topic}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {/* Delivery Email Input */}
+                  <div className="mb-3">
+                    <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                      Enter email to receive e-book:
+                    </label>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="e.g. reader@example.com"
+                      className="w-full bg-[#F3F4F6] rounded-xl px-4 py-2.5 text-xs sm:text-sm text-gray-800 placeholder-gray-400 border border-gray-200 focus:outline-none focus:ring-1 focus:ring-gray-400 transition-all"
+                    />
+                    {errorMsg && (
+                      <p className="text-xs text-red-600 mt-1 font-medium">{errorMsg}</p>
+                    )}
+                  </div>
+
+                  {/* Paystack Primary Button */}
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={isPaying}
+                      onClick={handlePaystackPayment}
+                      className="w-full inline-flex items-center justify-center gap-2 py-3 px-5 rounded-full text-xs sm:text-sm font-semibold bg-[#0BA4DB] hover:bg-[#088fbf] active:scale-[0.99] text-white shadow-sm hover:shadow transition-all cursor-pointer disabled:opacity-70"
+                    >
+                      {isPaying ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Connecting Paystack...</span>
+                        </>
+                      ) : (
+                        <>
+                          <CreditCard className="w-4 h-4" />
+                          <span>Pay with Paystack · {ebook.price}</span>
+                        </>
+                      )}
+                    </button>
+
+                    {/* Secondary WhatsApp / Alternative */}
+                    <button
+                      type="button"
+                      onClick={handleGetViaWhatsApp}
+                      className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-full text-xs font-medium text-gray-600 hover:text-gray-950 hover:bg-gray-100 transition-all cursor-pointer"
+                    >
+                      <span>Prefer bank transfer / WhatsApp? Order directly</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Security Badge */}
+                  <div className="flex items-center justify-center gap-1.5 text-[11px] text-gray-400 mt-3">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Secured by Paystack · Cards, USSD &amp; Bank Transfer accepted</span>
+                  </div>
+                </div>
+
+              </div>
+            )}
           </motion.div>
         </div>
       )}
     </AnimatePresence>
   );
 };
-
