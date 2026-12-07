@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { PageLoader } from './components/PageLoader';
 import { Navbar } from './components/Navbar';
 import { Hero } from './components/Hero';
@@ -13,6 +13,7 @@ import { ProjectModal } from './components/Modals/ProjectModal';
 import { SuccessModal } from './components/Modals/SuccessModal';
 import { HireModal } from './components/Modals/HireModal';
 import { EbookModal, Ebook } from './components/Modals/EbookModal';
+import { ebooksData } from './data/ebooksData';
 import { Project } from './types';
 import { Info } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -27,6 +28,19 @@ export const App: React.FC = () => {
   const [hireModalOpen, setHireModalOpen] = useState(false);
   const [selectedEbook, setSelectedEbook] = useState<Ebook | null>(null);
   const [ebookModalOpen, setEbookModalOpen] = useState(false);
+  const [ebookVerifyRef, setEbookVerifyRef] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ref = params.get('reference') || params.get('trxref');
+    if (ref && /^[A-Za-z0-9_-]{12,80}$/.test(ref) && ebooksData.length > 0) {
+      setSelectedEbook(ebooksData[0]);
+      setEbookVerifyRef(ref);
+      setEbookModalOpen(true);
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, document.title, cleanUrl);
+    }
+  }, []);
   const [successModalOpen, setSuccessModalOpen] = useState(false);
   const [successSender, setSuccessSender] = useState('');
   const [successChannel, setSuccessChannel] = useState('WhatsApp');
@@ -129,7 +143,11 @@ export const App: React.FC = () => {
       <EbookModal
         isOpen={ebookModalOpen}
         ebook={selectedEbook}
-        onClose={() => setEbookModalOpen(false)}
+        initialReference={ebookVerifyRef}
+        onClose={() => {
+          setEbookModalOpen(false);
+          setEbookVerifyRef(undefined);
+        }}
       />
 
       <SuccessModal

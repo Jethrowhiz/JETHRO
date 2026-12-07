@@ -5,10 +5,17 @@ node_modules/
 dist/
 dist-ssr/
 
-# Environment files
+# Environment & Secret files (never commit real credentials)
 .env
 .env.local
+.env.development.local
+.env.test.local
+.env.production
+.env.production.local
 .env.*.local
+*.pem
+*.key
+!.env.example
 
 # Editor & OS files
 .vscode/

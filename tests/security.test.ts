@@ -1,0 +1,3161 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+
+// Set deterministic test-only server environment variables before importing handlers
+process.env.PAYSTACK_SECRET_KEY = 'sk_test_mock_secret_key_for_testing';
+process.env.PAYSTACK_WEBHOOK_SECRET = 'whsec_active_test_secret_1234567890';
+process.env.PAYSTACK_WEBHOOK_SECRET_PREVIOUS = 'whsec_previous_rotated_secret_0987';
+process.env.SUPABASE_URL = 'https://mock-project.supabase.co';
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_service_role_mock_key_never_exposed';
+process.env.SUPABASE_STORAGE_BUCKET = 'ebooks';
+process.env.RESEND_API_KEY = 're_mock_resend_key_never_exposed';
+process.env.RESEND_FROM_EMAIL = 'books@jethro.dev';
+process.env.ALLOWED_ORIGIN = 'https://jethro.dev';
+process.env.DOWNLOAD_TOKEN_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+process.env.ADMIN_API_SECRET = 'super_strong_admin_secret_at_least_32_chars';
+process.env.ADMIN_TOTP_SECRET = 'JBSWY3DPEHPK3PXP';
+
+interface MockWebhookEventRow {
+  event_id: string;
+  event_type: string;
+  reference: string | null;
+  signature_version: string | null;
+  status: 'processing' | 'processed' | 'failed';
+  locked_at: string;
+  attempts: number;
+  processed_at: string | null;
+  claim_token: string | null;
+}
+
+interface MockDbState {
+  orders: Record<string, any>[];
+  webhookEvents: Map<string, MockWebhookEventRow>;
+  books: Record<string, any>[];
+  signedUrlCalls: string[];
+  resendCalls: any[];
+  paystackVerifyResponse: any;
+  paystackInitPayloads: any[];
+  failRateLimitRpc: boolean;
+  failNextOrderUpdate: boolean;
+  failSignedUrl: boolean;
+  failPaystackVerify: boolean;
+  failCompleteWebhookRpc: boolean;
+  failClaimWebhookRpc: boolean;
+  errorCompleteWebhookRpc: boolean;
+  failFailWebhookRpc: boolean;
+  failResendEmail: boolean;
+  simulateZeroRowRefundUpdate: boolean;
+  throwClaimWebhookRpc: boolean;
+  throwFailWebhookRpc: boolean;
+  throwCompleteWebhookRpc: boolean;
+  invalidClaimTokenMock: boolean;
+  paystackRefundResponse: any;
+  failPaystackRefundApi: boolean;
+  throwPaystackRefundApi: boolean;
+}
+
+const mockState: MockDbState = {
+  orders: [],
+  webhookEvents: new Map(),
+  books: [
+    {
+      id: 'the-human-dimension',
+      title: 'The Human Dimension',
+      subtitle: 'An Exploration of the Mind, Power, and the Human Condition',
+      author: 'Jethro Samson',
+      price_kobo: 300000,
+      currency: 'NGN',
+      storage_path: 'the-human-dimension.pdf',
+      is_active: true,
+    },
+  ],
+  signedUrlCalls: [],
+  resendCalls: [],
+  paystackVerifyResponse: null,
+  paystackInitPayloads: [],
+  failRateLimitRpc: false,
+  failNextOrderUpdate: false,
+  failSignedUrl: false,
+  failPaystackVerify: false,
+  failCompleteWebhookRpc: false,
+  failClaimWebhookRpc: false,
+  errorCompleteWebhookRpc: false,
+  failFailWebhookRpc: false,
+  failResendEmail: false,
+  simulateZeroRowRefundUpdate: false,
+  throwClaimWebhookRpc: false,
+  throwFailWebhookRpc: false,
+  throwCompleteWebhookRpc: false,
+  invalidClaimTokenMock: false,
+  paystackRefundResponse: null,
+  failPaystackRefundApi: false,
+  throwPaystackRefundApi: false,
+};
+
+function getTableRows(table: string): Record<string, any>[] {
+  if (table === 'orders') return mockState.orders;
+  if (table === 'books') return mockState.books;
+  if (table === 'webhook_events') return Array.from(mockState.webhookEvents.values());
+  return [];
+}
+
+function createQueryBuilder(table: string) {
+  const filters: Array<(row: any) => boolean> = [];
+  let updatePayload: any = null;
+
+  const builder: any = {
+    select: () => builder,
+    eq: (col: string, val: any) => {
+      filters.push((r) => r[col] === val);
+      return builder;
+    },
+    in: (col: string, vals: any[]) => {
+      filters.push((r) => vals.includes(r[col]));
+      return builder;
+    },
+    gte: (col: string, val: any) => {
+      filters.push((r) => r[col] >= val);
+      return builder;
+    },
+    or: (expr: string) => {
+      // Support delivery.ts: email_status.in.(pending,failed,skipped),and(email_status.eq.sending,updated_at.lte.<iso>)
+      filters.push((r) => {
+        if (expr.includes('email_status.in.(')) {
+          const matchIn = expr.match(/email_status\.in\.\(([^)]+)\)/);
+          const allowed = matchIn ? matchIn[1].split(',') : [];
+          if (allowed.includes(r.email_status)) return true;
+        }
+        const matchStale = expr.match(/and\(email_status\.eq\.sending,updated_at\.lte\.([^)]+)\)/);
+        if (matchStale && r.email_status === 'sending' && r.updated_at <= matchStale[1]) {
+          return true;
+        }
+        return false;
+      });
+      return builder;
+    },
+    order: () => builder,
+    limit: () => builder,
+    insert: async (row: any) => {
+      if (table === 'orders') {
+        if (mockState.orders.some((o) => o.reference === row.reference)) {
+          return { data: null, error: { code: '23505', message: 'duplicate reference' } };
+        }
+        mockState.orders.push({ ...row, created_at: new Date().toISOString() });
+        return { data: row, error: null };
+      }
+      if (table === 'webhook_events') {
+        if (mockState.webhookEvents.has(row.event_id)) {
+          return { data: null, error: { code: '23505', message: 'duplicate event' } };
+        }
+        mockState.webhookEvents.set(row.event_id, {
+          ...row,
+          status: row.status || 'processed',
+          locked_at: new Date().toISOString(),
+          attempts: 1,
+          processed_at: new Date().toISOString(),
+        });
+        return { data: row, error: null };
+      }
+      return { data: row, error: null };
+    },
+    update: (payload: any) => {
+      updatePayload = payload;
+      return builder;
+    },
+    maybeSingle: async () => {
+      if (updatePayload && table === 'orders' && mockState.failNextOrderUpdate) {
+        mockState.failNextOrderUpdate = false;
+        return { data: null, error: { message: 'simulated db update failure' } };
+      }
+      const rows = getTableRows(table);
+      const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+      if (updatePayload) {
+        if (
+          table === 'orders' &&
+          updatePayload.status === 'refunded' &&
+          mockState.simulateZeroRowRefundUpdate
+        ) {
+          mockState.simulateZeroRowRefundUpdate = false;
+          return { data: null, error: null };
+        }
+        if (matched.length === 0) return { data: null, error: null };
+        Object.assign(matched[0], updatePayload);
+        return { data: { ...matched[0] }, error: null };
+      }
+      return { data: matched[0] ? { ...matched[0] } : null, error: null };
+    },
+    then: (resolve: any) => {
+      if (updatePayload && table === 'orders' && mockState.failNextOrderUpdate) {
+        mockState.failNextOrderUpdate = false;
+        resolve({ data: null, error: { message: 'simulated db update failure' } });
+        return;
+      }
+      const rows = getTableRows(table);
+      const matched = rows.filter((r) => filters.every((fn) => fn(r)));
+      if (updatePayload) {
+        matched.forEach((m) => Object.assign(m, updatePayload));
+      }
+      resolve({ data: matched.map((m) => ({ ...m })), error: null });
+    },
+  };
+
+  return builder;
+}
+
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: () => ({
+    from: (table: string) => createQueryBuilder(table),
+    rpc: async (fnName: string, params: Record<string, any>) => {
+      if (fnName === 'check_rate_limit') {
+        if (mockState.failRateLimitRpc) {
+          return { data: null, error: { message: 'simulated rpc failure' } };
+        }
+        const res = checkMemoryRateLimit(params.p_key, params.p_max_requests, params.p_window_seconds);
+        return { data: [{ allowed: res.allowed, remaining: res.remaining }], error: null };
+      }
+      if (fnName === 'claim_webhook_event') {
+        if (mockState.throwClaimWebhookRpc) {
+          throw new Error('simulated claim rpc exception');
+        }
+        if (mockState.failClaimWebhookRpc) {
+          return { data: null, error: { message: 'simulated claim rpc failure' } };
+        }
+        if (mockState.invalidClaimTokenMock) {
+          return { data: [{ claim_status: 'claimed', claim_token: 'not-a-valid-uuid' }], error: null };
+        }
+        const eventId = typeof params.p_event_id === 'string' ? params.p_event_id.trim() : '';
+        const eventType = typeof params.p_event_type === 'string' ? params.p_event_type.trim() : '';
+        const reference =
+          typeof params.p_reference === 'string' && params.p_reference.trim()
+            ? params.p_reference.trim()
+            : null;
+        const signatureVersion =
+          typeof params.p_signature_version === 'string' && params.p_signature_version.trim()
+            ? params.p_signature_version.trim()
+            : null;
+        const staleSeconds =
+          params.p_stale_seconds === undefined ? 300 : Number(params.p_stale_seconds);
+
+        if (!eventId || eventId.length > 255) {
+          return { data: null, error: { code: '22023', message: 'invalid p_event_id' } };
+        }
+        if (!eventType || eventType.length > 100) {
+          return { data: null, error: { code: '22023', message: 'invalid p_event_type' } };
+        }
+        if (reference && reference.length > 120) {
+          return { data: null, error: { code: '22023', message: 'invalid p_reference' } };
+        }
+        if (
+          signatureVersion &&
+          (signatureVersion.length > 64 ||
+            !/^(paystack-signature:(primary|rotated_[0-9]+)|x-paystack-signature:legacy)$/.test(
+              signatureVersion
+            ))
+        ) {
+          return { data: null, error: { code: '22023', message: 'invalid p_signature_version' } };
+        }
+        if (!Number.isInteger(staleSeconds) || staleSeconds < 30 || staleSeconds > 3600) {
+          return { data: null, error: { code: '22023', message: 'invalid p_stale_seconds' } };
+        }
+
+        const existing = mockState.webhookEvents.get(eventId);
+        const nowIso = new Date().toISOString();
+        const staleMs = staleSeconds * 1000;
+
+        if (!existing) {
+          const newToken = crypto.randomUUID();
+          mockState.webhookEvents.set(eventId, {
+            event_id: eventId,
+            event_type: eventType,
+            reference,
+            signature_version: params.p_signature_version || null,
+            status: 'processing',
+            locked_at: nowIso,
+            attempts: 1,
+            processed_at: null,
+            claim_token: newToken,
+          });
+          return { data: [{ claim_status: 'claimed', claim_token: newToken }], error: null };
+        }
+
+        if (
+          existing.status === 'failed' ||
+          (existing.status === 'processing' && Date.parse(existing.locked_at) + staleMs <= Date.now())
+        ) {
+          const newToken = crypto.randomUUID();
+          existing.status = 'processing';
+          existing.locked_at = nowIso;
+          existing.processed_at = null;
+          existing.claim_token = newToken;
+          existing.attempts += 1;
+          return { data: [{ claim_status: 'claimed', claim_token: newToken }], error: null };
+        }
+
+        return {
+          data: [
+            {
+              claim_status: existing.status === 'processed' ? 'already_processed' : 'in_progress',
+              claim_token: null,
+            },
+          ],
+          error: null,
+        };
+      }
+      if (fnName === 'complete_webhook_event') {
+        if (mockState.throwCompleteWebhookRpc) {
+          throw new Error('simulated complete rpc exception');
+        }
+        if (mockState.errorCompleteWebhookRpc) {
+          return { data: null, error: { message: 'simulated complete rpc failure' } };
+        }
+        if (mockState.failCompleteWebhookRpc) {
+          return { data: false, error: null };
+        }
+        const eventId = typeof params.p_event_id === 'string' ? params.p_event_id.trim() : '';
+        const claimToken = typeof params.p_claim_token === 'string' ? params.p_claim_token : '';
+        if (!eventId || eventId.length > 255 || !claimToken) {
+          return { data: null, error: { code: '22023', message: 'invalid parameters' } };
+        }
+        const existing = mockState.webhookEvents.get(eventId);
+        if (!existing || existing.status !== 'processing' || existing.claim_token !== claimToken) {
+          return { data: false, error: null };
+        }
+        existing.status = 'processed';
+        existing.processed_at = new Date().toISOString();
+        existing.claim_token = null;
+        return { data: true, error: null };
+      }
+      if (fnName === 'fail_webhook_event') {
+        if (mockState.throwFailWebhookRpc) {
+          throw new Error('simulated fail rpc exception');
+        }
+        if (mockState.failFailWebhookRpc) {
+          return { data: false, error: null };
+        }
+        const eventId = typeof params.p_event_id === 'string' ? params.p_event_id.trim() : '';
+        const claimToken = typeof params.p_claim_token === 'string' ? params.p_claim_token : '';
+        if (!eventId || eventId.length > 255 || !claimToken) {
+          return { data: null, error: { code: '22023', message: 'invalid parameters' } };
+        }
+        const existing = mockState.webhookEvents.get(eventId);
+        if (!existing || existing.status !== 'processing' || existing.claim_token !== claimToken) {
+          return { data: false, error: null };
+        }
+        existing.status = 'failed';
+        existing.processed_at = null;
+        existing.claim_token = null;
+        return { data: true, error: null };
+      }
+      return { data: null, error: { message: 'unknown rpc' } };
+    },
+    storage: {
+      from: () => ({
+        createSignedUrl: async (storagePath: string, expires: number) => {
+          if (mockState.failSignedUrl) {
+            return { data: null, error: { message: 'storage unavailable' } };
+          }
+          mockState.signedUrlCalls.push(`${storagePath}:${expires}`);
+          return {
+            data: {
+              signedUrl: `https://mock-project.supabase.co/storage/v1/object/sign/ebooks/${storagePath}?token=signed-ttl-${expires}`,
+            },
+            error: null,
+          };
+        },
+      }),
+    },
+  }),
+}));
+
+import initializeHandler from '../api/checkout/initialize';
+import verifyHandler from '../api/checkout/verify';
+import webhookHandler from '../api/webhooks/paystack';
+import downloadHandler from '../api/books/download';
+import adminBooksHandler from '../api/admin/books';
+import adminOrdersHandler from '../api/admin/orders';
+import { generateTotpCode } from '../api/_lib/adminAuth';
+import {
+  checkMemoryRateLimit,
+  clearMemoryRateLimits,
+  createSignedDownloadToken,
+} from '../api/_lib/security';
+import { fulfillPaidOrderIdempotently } from '../api/_lib/delivery';
+import { getTrustedBook } from '../api/_lib/supabase';
+
+function createMockReq({
+  method = 'POST',
+  headers = {},
+  body,
+  rawBody,
+  query = {},
+  ip = '198.51.100.42',
+}: {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: any;
+  rawBody?: Buffer | string;
+  query?: Record<string, string>;
+  ip?: string;
+}): VercelRequest {
+  return {
+    method,
+    headers: {
+      origin: 'https://jethro.dev',
+      'content-type': 'application/json',
+      'x-forwarded-for': ip,
+      ...headers,
+    },
+    body,
+    rawBody,
+    query,
+    socket: { remoteAddress: ip },
+  } as unknown as VercelRequest;
+}
+
+function createMockRes() {
+  const headers: Record<string, string> = {};
+  let statusCode = 200;
+  let jsonBody: any = null;
+
+  const res = {
+    setHeader: (k: string, v: string) => {
+      headers[k.toLowerCase()] = v;
+    },
+    status: (code: number) => {
+      statusCode = code;
+      return res;
+    },
+    json: (data: any) => {
+      jsonBody = data;
+      return res;
+    },
+    end: () => res,
+    get statusCode() {
+      return statusCode;
+    },
+    get body() {
+      return jsonBody;
+    },
+    get headers() {
+      return headers;
+    },
+  };
+
+  return res as unknown as VercelResponse & {
+    statusCode: number;
+    body: any;
+    headers: Record<string, string>;
+  };
+}
+
+function signPaystack(rawBody: Buffer, secret = process.env.PAYSTACK_SECRET_KEY!): string {
+  return crypto.createHmac('sha512', secret).update(rawBody).digest('hex');
+}
+
+function signPaystackModern(
+  rawBody: Buffer,
+  {
+    secret = process.env.PAYSTACK_WEBHOOK_SECRET!,
+    timestamp = Math.floor(Date.now() / 1000),
+    keyId = 'whk_primary',
+  }: { secret?: string; timestamp?: number; keyId?: string } = {}
+): string {
+  const signedPayload = Buffer.concat([Buffer.from(`${timestamp}.`, 'utf8'), rawBody]);
+  const sig = crypto.createHmac('sha512', secret).update(signedPayload).digest('hex');
+  return `t=${timestamp},v1=${keyId}:${sig}`;
+}
+
+describe('Bookstore & Paystack Security Hardening Suite', () => {
+  beforeEach(() => {
+    clearMemoryRateLimits();
+    mockState.orders = [];
+    mockState.webhookEvents.clear();
+    mockState.signedUrlCalls = [];
+    mockState.resendCalls = [];
+    mockState.paystackInitPayloads = [];
+    mockState.failRateLimitRpc = false;
+    mockState.failNextOrderUpdate = false;
+    mockState.failSignedUrl = false;
+    mockState.failPaystackVerify = false;
+    mockState.failCompleteWebhookRpc = false;
+    mockState.failClaimWebhookRpc = false;
+    mockState.errorCompleteWebhookRpc = false;
+    mockState.failFailWebhookRpc = false;
+    mockState.failResendEmail = false;
+    mockState.simulateZeroRowRefundUpdate = false;
+    mockState.throwClaimWebhookRpc = false;
+    mockState.throwFailWebhookRpc = false;
+    mockState.throwCompleteWebhookRpc = false;
+    mockState.invalidClaimTokenMock = false;
+    mockState.failPaystackRefundApi = false;
+    mockState.throwPaystackRefundApi = false;
+    mockState.paystackRefundResponse = {
+      status: true,
+      data: {
+        id: '__AUTO__',
+        status: 'processed',
+        transaction: 555001,
+        amount: 300000,
+        deducted_amount: 300000,
+        currency: 'NGN',
+        fully_deducted: true,
+      },
+    };
+    mockState.paystackVerifyResponse = {
+      status: true,
+      data: {
+        id: 999001,
+        status: 'success',
+        reference: '',
+        amount: 300000,
+        currency: 'NGN',
+        paid_at: new Date().toISOString(),
+        customer: { email: 'buyer@example.com' },
+        metadata: { book_id: 'the-human-dimension' },
+      },
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes('/transaction/initialize')) {
+          const reqBody = JSON.parse(String(init?.body || '{}'));
+          mockState.paystackInitPayloads.push(reqBody);
+          return new Response(
+            JSON.stringify({
+              status: true,
+              data: {
+                authorization_url: 'https://checkout.paystack.com/mock-auth',
+                access_code: 'mock_access_code_123',
+                reference: reqBody.reference,
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/transaction/verify/')) {
+          if (mockState.failPaystackVerify) {
+            return new Response(JSON.stringify({ status: false, message: 'Gateway timeout' }), {
+              status: 502,
+            });
+          }
+          return new Response(JSON.stringify(mockState.paystackVerifyResponse), { status: 200 });
+        }
+        if (url.includes('/refund/')) {
+          if (mockState.throwPaystackRefundApi) {
+            throw new Error('Paystack refund API timeout');
+          }
+          if (mockState.failPaystackRefundApi) {
+            return new Response(JSON.stringify({ status: false, message: 'Refund lookup error' }), {
+              status: 502,
+            });
+          }
+          const refundIdStr = url.split('/refund/').pop() || '';
+          const resp = JSON.parse(JSON.stringify(mockState.paystackRefundResponse));
+          if (resp?.data && typeof resp.data === 'object' && resp.data.id === '__AUTO__') {
+            resp.data.id = Number(refundIdStr);
+          }
+          return new Response(JSON.stringify(resp), { status: 200 });
+        }
+        if (url.includes('api.resend.com/emails')) {
+          if (mockState.failResendEmail) {
+            return new Response(JSON.stringify({ message: 'Resend error' }), { status: 500 });
+          }
+          mockState.resendCalls.push(JSON.parse(String(init?.body || '{}')));
+          return new Response(JSON.stringify({ id: 'email_123' }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      })
+    );
+  });
+
+  it('1. Rejects changing book price / amount / currency in browser DevTools', async () => {
+    const req = createMockReq({
+      body: {
+        bookId: 'the-human-dimension',
+        email: 'attacker@example.com',
+        amount: 100,
+      },
+    });
+    const res = createMockRes();
+    await initializeHandler(req, res);
+
+    expect(res.statusCode).toBe(400);
+    expect(mockState.orders.length).toBe(0);
+  });
+
+  it('2. Rejects payment initialization with an invalid book ID and uses ALLOWED_ORIGIN for callback_url', async () => {
+    const req = createMockReq({
+      body: { bookId: 'non-existent-book', email: 'reader@example.com' },
+    });
+    const res = createMockRes();
+    await initializeHandler(req, res);
+
+    expect(res.statusCode).toBe(404);
+    expect(mockState.orders.length).toBe(0);
+
+    // Verify valid init uses ALLOWED_ORIGIN (https://jethro.dev) regardless of Host header
+    const validReq = createMockReq({
+      headers: { host: 'evil-spoofed-host.com' },
+      body: { bookId: 'the-human-dimension', email: 'buyer@example.com' },
+    });
+    const validRes = createMockRes();
+    await initializeHandler(validReq, validRes);
+    expect(validRes.statusCode).toBe(200);
+    expect(mockState.paystackInitPayloads[0].callback_url).toContain('https://jethro.dev/?reference=');
+    expect(mockState.paystackInitPayloads[0].callback_url).not.toContain('evil-spoofed-host.com');
+  });
+
+  it('3. Rejects fake payment success requests (client cannot bypass Paystack verify)', async () => {
+    const initReq = createMockReq({
+      body: { bookId: 'the-human-dimension', email: 'buyer@example.com' },
+    });
+    const initRes = createMockRes();
+    await initializeHandler(initReq, initRes);
+    expect(initRes.statusCode).toBe(200);
+    const ref = initRes.body.reference;
+
+    mockState.paystackVerifyResponse.data.reference = ref;
+    mockState.paystackVerifyResponse.data.status = 'failed';
+
+    const verifyReq = createMockReq({
+      body: { reference: ref, status: 'success' },
+    });
+    const verifyRes = createMockRes();
+    await verifyHandler(verifyReq, verifyRes);
+
+    expect(verifyRes.statusCode).toBe(402);
+    expect(verifyRes.body.verified).toBeUndefined();
+    expect(mockState.orders[0].status).toBe('failed');
+    expect(mockState.resendCalls.length).toBe(0);
+  });
+
+  it('4. Rejects verification with an incorrect or unknown transaction reference', async () => {
+    const req = createMockReq({
+      body: { reference: 'JTH-unknown-reference-123456' },
+    });
+    const res = createMockRes();
+    await verifyHandler(req, res);
+
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('5. Rejects payment when Paystack reports the wrong amount, currency, email, or book metadata', async () => {
+    const initReq = createMockReq({
+      body: { bookId: 'the-human-dimension', email: 'buyer@example.com' },
+    });
+    const initRes = createMockRes();
+    await initializeHandler(initReq, initRes);
+    const ref = initRes.body.reference;
+
+    // Wrong amount
+    mockState.paystackVerifyResponse.data.reference = ref;
+    mockState.paystackVerifyResponse.data.amount = 10000;
+    const resAmount = createMockRes();
+    await verifyHandler(createMockReq({ body: { reference: ref } }), resAmount);
+    expect(resAmount.statusCode).toBe(400);
+
+    // Wrong currency
+    mockState.paystackVerifyResponse.data.amount = 300000;
+    mockState.paystackVerifyResponse.data.currency = 'USD';
+    const resCurr = createMockRes();
+    await verifyHandler(createMockReq({ body: { reference: ref } }), resCurr);
+    expect(resCurr.statusCode).toBe(400);
+
+    // Wrong customer email
+    mockState.paystackVerifyResponse.data.currency = 'NGN';
+    mockState.paystackVerifyResponse.data.customer.email = 'other@example.com';
+    const resEmail = createMockRes();
+    await verifyHandler(createMockReq({ body: { reference: ref } }), resEmail);
+    expect(resEmail.statusCode).toBe(400);
+
+    // Missing/wrong book metadata
+    mockState.paystackVerifyResponse.data.customer.email = 'buyer@example.com';
+    mockState.paystackVerifyResponse.data.metadata = { book_id: 'other-book' };
+    const resBook = createMockRes();
+    await verifyHandler(createMockReq({ body: { reference: ref } }), resBook);
+    expect(resBook.statusCode).toBe(400);
+
+    expect(mockState.orders[0].status).toBe('pending');
+    expect(mockState.resendCalls.length).toBe(0);
+  });
+
+  it('6. Handles concurrent payment verification requests safely without duplicate fulfilment', async () => {
+    const initReq = createMockReq({
+      body: { bookId: 'the-human-dimension', email: 'buyer@example.com' },
+    });
+    const initRes = createMockRes();
+    await initializeHandler(initReq, initRes);
+    const ref = initRes.body.reference;
+
+    mockState.paystackVerifyResponse.data.reference = ref;
+
+    const resA = createMockRes();
+    const resB = createMockRes();
+    await Promise.all([
+      verifyHandler(createMockReq({ body: { reference: ref } }), resA),
+      verifyHandler(createMockReq({ body: { reference: ref } }), resB),
+    ]);
+
+    expect(resA.statusCode).toBe(200);
+    expect(resB.statusCode).toBe(200);
+    expect(mockState.orders[0].status).toBe('paid');
+    expect(mockState.resendCalls.length).toBe(1);
+  });
+
+  it('7. Handles webhook replay idempotently and concurrent webhook requests safely', async () => {
+    const initReq = createMockReq({
+      body: { bookId: 'the-human-dimension', email: 'buyer@example.com' },
+    });
+    const initRes = createMockRes();
+    await initializeHandler(initReq, initRes);
+    const ref = initRes.body.reference;
+    mockState.paystackVerifyResponse.data.reference = ref;
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: {
+          id: 777111,
+          reference: ref,
+          amount: 300000,
+          currency: 'NGN',
+          status: 'success',
+          paid_at: new Date().toISOString(),
+        },
+      }),
+      'utf8'
+    );
+    const sig = signPaystack(payload);
+
+    // Concurrent identical webhook delivery: one claims & processes, the other is blocked as in_progress/duplicate
+    const res1 = createMockRes();
+    const res2 = createMockRes();
+    await Promise.all([
+      webhookHandler(createMockReq({ rawBody: payload, headers: { 'x-paystack-signature': sig } }), res1),
+      webhookHandler(createMockReq({ rawBody: payload, headers: { 'x-paystack-signature': sig } }), res2),
+    ]);
+
+    const codes = [res1.statusCode, res2.statusCode].sort();
+    expect(codes).toEqual([200, 409]);
+    expect(mockState.resendCalls.length).toBe(1);
+
+    // Subsequent replay after processing returns 200 { duplicate: true }
+    const res3 = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody: payload, headers: { 'x-paystack-signature': sig } }),
+      res3
+    );
+    expect(res3.statusCode).toBe(200);
+    expect(res3.body.duplicate).toBe(true);
+    expect(mockState.resendCalls.length).toBe(1);
+  });
+
+  it('8. Rejects forged webhook signatures (401), accepts rotated secrets, and allows delayed retries', async () => {
+    const payload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 888, reference: 'JTH-abc123456789', paid_at: new Date().toISOString() },
+      }),
+      'utf8'
+    );
+
+    const forgedRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody: payload, headers: { 'x-paystack-signature': 'a'.repeat(128) } }),
+      forgedRes
+    );
+    expect(forgedRes.statusCode).toBe(401);
+
+    // Delayed retry (15 minutes old) with rotated secret is accepted for processing (not rejected as stale)
+    const delayedPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: {
+          id: 889,
+          reference: 'JTH-abc123456789',
+          paid_at: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
+        },
+      }),
+      'utf8'
+    );
+    const rotatedSig = signPaystackModern(delayedPayload, {
+      secret: process.env.PAYSTACK_WEBHOOK_SECRET_PREVIOUS!,
+      keyId: 'whk_prev',
+    });
+    const delayedRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody: delayedPayload, headers: { 'paystack-signature': rotatedSig } }),
+      delayedRes
+    );
+    expect(delayedRes.statusCode).toBe(404); // Order lookup ran (signature accepted, not rejected for payload paid_at age)
+  });
+
+  it('9. Blocks unauthorized/GET/expired/malformed PDF downloads and arbitrary storagePath parameters', async () => {
+    // Reject GET
+    const getRes = createMockRes();
+    await downloadHandler(createMockReq({ method: 'GET' }), getRes);
+    expect(getRes.statusCode).toBe(405);
+
+    // Reject forged token
+    const unauthRes = createMockRes();
+    await downloadHandler(createMockReq({ body: { token: 'forged.token' } }), unauthRes);
+    expect(unauthRes.statusCode).toBe(401);
+
+    // Reject arbitrary storagePath
+    const pathRes = createMockRes();
+    await downloadHandler(
+      createMockReq({ body: { token: 'abc.def', storagePath: '../../secrets.pdf' } }),
+      pathRes
+    );
+    expect(pathRes.statusCode).toBe(400);
+
+    // Reject unpaid order
+    mockState.orders.push({
+      reference: 'JTH-pending-order-1234',
+      book_id: 'the-human-dimension',
+      customer_email: 'pending@example.com',
+      amount_kobo: 300000,
+      currency: 'NGN',
+      status: 'pending',
+    });
+    const pendingToken = createSignedDownloadToken({
+      reference: 'JTH-pending-order-1234',
+      bookId: 'the-human-dimension',
+      email: 'pending@example.com',
+    });
+    const pendingRes = createMockRes();
+    await downloadHandler(createMockReq({ body: { token: pendingToken } }), pendingRes);
+    expect(pendingRes.statusCode).toBe(403);
+  });
+
+  it('10. Prevents IDOR: accessing another customer order or mismatched book', async () => {
+    mockState.orders.push({
+      reference: 'JTH-paid-order-987654',
+      book_id: 'the-human-dimension',
+      customer_email: 'legit@example.com',
+      amount_kobo: 300000,
+      currency: 'NGN',
+      status: 'paid',
+      download_count: 0,
+    });
+
+    const stolenRefToken = createSignedDownloadToken({
+      reference: 'JTH-paid-order-987654',
+      bookId: 'the-human-dimension',
+      email: 'attacker@example.com',
+    });
+    const res = createMockRes();
+    await downloadHandler(createMockReq({ body: { token: stolenRefToken } }), res);
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('11. Enforces Supabase RLS and migration 003 atomic webhook claim protections', () => {
+    const sql001 = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/001_bookstore_security.sql'),
+      'utf8'
+    );
+    const sql003 = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/003_webhook_and_delivery_hardening.sql'),
+      'utf8'
+    );
+
+    expect(sql001).toContain('ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY');
+    expect(sql001).toContain('REVOKE ALL ON public.orders FROM PUBLIC, anon, authenticated');
+    expect(sql001).toContain('GRANT ALL ON public.orders TO service_role');
+    expect(sql001).toContain('public = false');
+    expect(sql003).toContain('claim_webhook_event');
+    expect(sql003).toContain('ALTER COLUMN processed_at DROP NOT NULL');
+    expect(sql003).not.toContain('ALTER COLUMN processed_at DROP DEFAULT');
+    expect(sql003).toContain("ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'processed'");
+    expect(sql003).toContain('processed_at = NULL');
+    expect(sql003).toContain('i.indpred IS NULL');
+    expect(sql003).toContain('i.indexprs IS NULL');
+    expect(sql003).toContain('i.indnatts = 1');
+    expect(sql003).toContain('i.indnkeyatts = 1');
+    expect(sql003).toContain('i.indisvalid');
+    expect(sql003).toContain('i.indisready');
+    expect(sql003).toContain('RAISE EXCEPTION');
+    expect(sql003).not.toContain('RAISE WARNING');
+    expect(sql003).toContain('p_stale_seconds < 30 OR p_stale_seconds > 3600');
+    expect(sql003).toContain('webhook_events_event_id_key UNIQUE (event_id)');
+    expect(sql003).toContain('GRANT EXECUTE ON FUNCTION public.claim_webhook_event');
+    expect(sql003).toContain('CREATE OR REPLACE FUNCTION public.complete_webhook_event');
+    expect(sql003).toContain('CREATE OR REPLACE FUNCTION public.fail_webhook_event');
+    expect(sql003).toContain('GET DIAGNOSTICS v_updated = ROW_COUNT');
+    expect(sql003).toContain('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+    expect(sql003).toContain('Unexpected status values exist in public.webhook_events');
+    expect(sql003).toContain('claim_token UUID');
+    expect(sql003).toContain('RETURNS TABLE(claim_status TEXT, claim_token UUID)');
+    expect(sql003).toContain('AND claim_token = p_claim_token');
+    expect(sql003).toContain('GRANT EXECUTE ON FUNCTION public.complete_webhook_event(TEXT, UUID) TO service_role');
+    expect(sql003).toContain('GRANT EXECUTE ON FUNCTION public.fail_webhook_event(TEXT, UUID) TO service_role');
+    expect(sql003).toContain('i.indimmediate');
+    expect(sql003).toContain('ALTER COLUMN event_id SET NOT NULL');
+    expect(sql003).toContain('pg_catalog.pg_get_constraintdef');
+    expect(sql003).toContain('SET search_path = pg_catalog');
+    expect(sql003).toContain('pg_catalog.gen_random_uuid()');
+    expect(sql003).toContain("d.refclassid = 'pg_catalog.pg_proc'::regclass");
+    expect(sql003).toContain('p.proargnames');
+    expect(sql003).toContain('p.proargmodes');
+    expect(sql003).not.toContain('pg_get_function_identity_arguments');
+    expect(sql003).toContain('p_signature_version is invalid or exceeds maximum length');
+    expect(sql003).toContain('REVOKE ALL ON FUNCTION public.claim_webhook_event(TEXT, TEXT, TEXT, TEXT, INTEGER) FROM PUBLIC, anon, authenticated');
+    expect(sql003).toContain('REVOKE ALL ON FUNCTION public.complete_webhook_event(TEXT, UUID) FROM PUBLIC, anon, authenticated');
+    expect(sql003).toContain('REVOKE ALL ON FUNCTION public.fail_webhook_event(TEXT, UUID) FROM PUBLIC, anon, authenticated');
+    expect(sql003).toContain('pg_catalog.oidvectortypes(p.proargtypes)');
+    expect(sql003).toContain('pg_catalog.pg_get_constraintdef(c.oid, false)');
+    expect(sql003).toContain('Existing constraint "webhook_events_status_check" on public.webhook_events has an unexpected definition');
+    expect(sql003).not.toContain('DROP CONSTRAINT webhook_events_status_check');
+    expect(sql003).toContain('pg_catalog.format_type(v_col.atttypid, v_col.atttypmod)');
+    expect(sql003).toContain('Unexpected overload of public.claim_webhook_event');
+    expect(sql003).toContain('Unexpected overload of public.%');
+    expect(sql003).toContain('pg_catalog.pg_get_expr(d.adbin, d.adrelid)');
+    expect(sql003).toContain('p.prokind');
+    expect(sql003).toContain('BEGIN;');
+    expect(sql003).toContain('COMMIT;');
+    expect(sql003).toContain('webhook_events_attempts_check');
+    expect(sql003).toContain('CHECK (attempts >= 1)');
+    expect(sql003).toContain('Invalid attempts values (< 1 or NULL) exist in public.webhook_events');
+    expect(sql003).toContain('c.convalidated');
+    expect(sql003).toContain('VALIDATE CONSTRAINT');
+    expect(sql003).toContain("oc.opcname = 'text_ops'");
+    expect(sql003).toContain('i.indcollation[0] = a.attcollation');
+    expect(sql003).toContain('duplicate event_id group(s) exist in public.webhook_events');
+    expect(sql003).not.toMatch(/pg_catalog\.(coalesce|nullif)\s*\(/i);
+
+    const sql004 = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/004_reconcile_constraints_and_storage.sql'),
+      'utf8'
+    );
+    expect(sql004).toContain('idx_orders_unique_paystack_tx');
+    expect(sql004).toContain('pg_catalog.btrim(paystack_transaction_id)');
+    expect(sql004).toContain('orders_email_status_check');
+    expect(sql004).toContain('file_size_limit = 52428800');
+    expect(sql004).toContain('BEGIN;');
+    expect(sql004).toContain('COMMIT;');
+    expect(sql004).toContain('pg_catalog.pg_get_expr(i.indexprs, i.indrelid, false)');
+    expect(sql004).toContain('pg_catalog.pg_get_expr(i.indpred, i.indrelid, false)');
+    expect(sql004).toContain('v_idx.indcollation0 = v_tx_collation');
+    expect(sql004).toContain("v_idx.opclass_name = 'text_ops'");
+    expect(sql004).toContain('DROP INDEX public.idx_orders_unique_paystack_tx;');
+    expect(sql004).toContain('duplicate trimmed paystack_transaction_id group(s) exist in public.orders');
+    expect(sql004).toContain('Untrimmed or whitespace-only paystack_transaction_id values exist in public.orders');
+    expect(sql004).toContain('c.convalidated');
+    expect(sql004).toContain('VALIDATE CONSTRAINT orders_email_status_check');
+    expect(sql004).not.toContain('DROP CONSTRAINT');
+
+    // Verify pg_am lookup, explicit non-btree rejection, and btree enforcement in BOTH index branches
+    expect(sql004).toMatch(/LEFT\s+JOIN\s+pg_catalog\.pg_am\s+am\s+ON\s+am\.oid\s*=\s*c\.relam/);
+    expect(sql004).toContain('am.amname AS access_method');
+    expect(sql004).toContain("v_idx.access_method IS DISTINCT FROM 'btree'");
+    expect(sql004).toContain('uses unsupported access method');
+
+    const canonicalBranchMatch = sql004.match(
+      /IF\s+v_idx\.indisunique[\s\S]*?--\s*Already has the canonical trimmed unique index/
+    );
+    expect(canonicalBranchMatch?.[0]).toContain("AND v_idx.access_method = 'btree'");
+
+    const legacyBranchMatch = sql004.match(
+      /ELSIF\s+v_idx\.indisunique[\s\S]*?--\s*Upgrade Migration 002's untrimmed unique index/
+    );
+    expect(legacyBranchMatch?.[0]).toContain("AND v_idx.access_method = 'btree'");
+  });
+
+  it('12. Rate-limits repeated checkout requests and fails closed (429) on Supabase rate-limit RPC failure', async () => {
+    // Fail-closed check when RPC fails
+    mockState.failRateLimitRpc = true;
+    const failClosedRes = createMockRes();
+    await initializeHandler(
+      createMockReq({
+        ip: '203.0.113.55',
+        body: { bookId: 'the-human-dimension', email: 'user@example.com' },
+      }),
+      failClosedRes
+    );
+    expect(failClosedRes.statusCode).toBe(429);
+
+    // Normal rate limit exhaustion
+    mockState.failRateLimitRpc = false;
+    let lastStatus = 200;
+    for (let i = 0; i < 10; i++) {
+      const req = createMockReq({
+        ip: '203.0.113.77',
+        body: { bookId: 'the-human-dimension', email: `user${i}@example.com` },
+      });
+      const res = createMockRes();
+      await initializeHandler(req, res);
+      lastStatus = res.statusCode;
+    }
+    expect(lastStatus).toBe(429);
+  });
+
+  it('13. Protects admin endpoints with Bearer token + TOTP MFA', async () => {
+    const resNoAuth = createMockRes();
+    await adminOrdersHandler(createMockReq({ method: 'GET' }), resNoAuth);
+    expect(resNoAuth.statusCode).toBe(401);
+
+    const resNoMfa = createMockRes();
+    await adminBooksHandler(
+      createMockReq({
+        method: 'GET',
+        headers: { authorization: `Bearer ${process.env.ADMIN_API_SECRET}` },
+      }),
+      resNoMfa
+    );
+    expect(resNoMfa.statusCode).toBe(403);
+
+    const totp = generateTotpCode(process.env.ADMIN_TOTP_SECRET!);
+    const resValid = createMockRes();
+    await adminBooksHandler(
+      createMockReq({
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${process.env.ADMIN_API_SECRET}`,
+          'x-admin-mfa': totp,
+        },
+      }),
+      resValid
+    );
+    expect(resValid.statusCode).toBe(200);
+  });
+
+  it('14. Ensures no server secret environment variables appear in frontend source or API responses', async () => {
+    const frontendDir = path.resolve(process.cwd(), 'src');
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(ts|tsx|js|jsx)$/.test(entry.name)) files.push(full);
+      }
+    };
+    walk(frontendDir);
+
+    const forbiddenPatterns = [
+      'PAYSTACK_SECRET_KEY',
+      'PAYSTACK_WEBHOOK_SECRET',
+      'SUPABASE_SERVICE_ROLE_KEY',
+      'RESEND_API_KEY',
+      'ADMIN_API_SECRET',
+      'DOWNLOAD_TOKEN_SECRET',
+      'VITE_PAYSTACK_PUBLIC_KEY',
+    ];
+
+    for (const file of files) {
+      const content = fs.readFileSync(file, 'utf8');
+      for (const pattern of forbiddenPatterns) {
+        expect(content).not.toContain(pattern);
+      }
+    }
+
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const serialized = JSON.stringify(initRes.body);
+    expect(serialized).not.toContain(process.env.PAYSTACK_SECRET_KEY!);
+    expect(serialized).not.toContain(process.env.SUPABASE_SERVICE_ROLE_KEY!);
+  });
+
+  it('15. Enforces download limit (max 5) and rolls back claimed slot if signed URL fails', async () => {
+    mockState.orders.push({
+      reference: 'JTH-paid-limit-order-1',
+      book_id: 'the-human-dimension',
+      customer_email: 'buyer@example.com',
+      amount_kobo: 300000,
+      currency: 'NGN',
+      status: 'paid',
+      download_count: 4,
+    });
+
+    const token = createSignedDownloadToken({
+      reference: 'JTH-paid-limit-order-1',
+      bookId: 'the-human-dimension',
+      email: 'buyer@example.com',
+    });
+
+    // If signed URL generation fails, slot is rolled back from 5 -> 4
+    mockState.failSignedUrl = true;
+    const failedDlRes = createMockRes();
+    await downloadHandler(createMockReq({ body: { token } }), failedDlRes);
+    expect(failedDlRes.statusCode).toBe(500);
+    expect(mockState.orders[0].download_count).toBe(4);
+
+    // 5th download succeeds
+    mockState.failSignedUrl = false;
+    const okRes = createMockRes();
+    await downloadHandler(createMockReq({ body: { token } }), okRes);
+    expect(okRes.statusCode).toBe(200);
+    expect(mockState.orders[0].download_count).toBe(5);
+
+    // 6th download is blocked with 403
+    const blockedRes = createMockRes();
+    await downloadHandler(createMockReq({ body: { token } }), blockedRes);
+    expect(blockedRes.statusCode).toBe(403);
+  });
+
+  it('16. Rejects expired download tokens with HTTP 401', async () => {
+    mockState.orders.push({
+      reference: 'JTH-paid-expired-token-123',
+      book_id: 'the-human-dimension',
+      customer_email: 'buyer@example.com',
+      amount_kobo: 300000,
+      currency: 'NGN',
+      status: 'paid',
+      download_count: 0,
+    });
+
+    const expiredToken = createSignedDownloadToken(
+      {
+        reference: 'JTH-paid-expired-token-123',
+        bookId: 'the-human-dimension',
+        email: 'buyer@example.com',
+      },
+      -10
+    );
+
+    const res = createMockRes();
+    await downloadHandler(createMockReq({ body: { token: expiredToken } }), res);
+    expect(res.statusCode).toBe(401);
+    expect(mockState.signedUrlCalls.length).toBe(0);
+  });
+
+  it('17. Handles failed Supabase order updates safely without issuing download token', async () => {
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+    mockState.paystackVerifyResponse.data.reference = ref;
+    mockState.failNextOrderUpdate = true;
+
+    const verifyRes = createMockRes();
+    await verifyHandler(createMockReq({ body: { reference: ref } }), verifyRes);
+    expect(verifyRes.statusCode).toBe(500);
+    expect(verifyRes.body.downloadToken).toBeUndefined();
+    expect(mockState.orders[0].status).toBe('pending');
+  });
+
+  it('18. Handles refund webhooks and refund retries safely, rejecting unpaid refunds', async () => {
+    mockState.orders.push(
+      {
+        reference: 'JTH-paid-to-refund-1',
+        book_id: 'the-human-dimension',
+        customer_email: 'buyer@example.com',
+        amount_kobo: 300000,
+        currency: 'NGN',
+        status: 'paid',
+        paystack_transaction_id: '555001',
+      },
+      {
+        reference: 'JTH-unpaid-to-refund-2',
+        book_id: 'the-human-dimension',
+        customer_email: 'buyer@example.com',
+        amount_kobo: 300000,
+        currency: 'NGN',
+        status: 'pending',
+      }
+    );
+    mockState.paystackRefundResponse.data.transaction_reference = 'JTH-paid-to-refund-1';
+
+    const refundPayload1 = Buffer.from(
+      JSON.stringify({
+        event: 'refund.processed',
+        data: {
+          id: 9001,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: true,
+          transaction_reference: 'JTH-paid-to-refund-1',
+          transaction: 555001,
+        },
+      }),
+      'utf8'
+    );
+    const res1 = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: refundPayload1,
+        headers: { 'x-paystack-signature': signPaystack(refundPayload1) },
+      }),
+      res1
+    );
+    expect(res1.statusCode).toBe(200);
+    expect(mockState.orders[0].status).toBe('refunded');
+
+    // Retried refund notification with different event ID is handled idempotently
+    const refundPayloadRetry = Buffer.from(
+      JSON.stringify({
+        event: 'refund.processed',
+        data: {
+          id: 9002,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: true,
+          transaction_reference: 'JTH-paid-to-refund-1',
+          transaction: 555001,
+        },
+      }),
+      'utf8'
+    );
+    const resRetry = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: refundPayloadRetry,
+        headers: { 'x-paystack-signature': signPaystack(refundPayloadRetry) },
+      }),
+      resRetry
+    );
+    expect(resRetry.statusCode).toBe(200);
+
+    // Refund on unpaid order is rejected with 409
+    mockState.paystackRefundResponse.data.transaction_reference = 'JTH-unpaid-to-refund-2';
+    const unpaidRefund = Buffer.from(
+      JSON.stringify({
+        event: 'refund.processed',
+        data: {
+          id: 9003,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: true,
+          transaction_reference: 'JTH-unpaid-to-refund-2',
+        },
+      }),
+      'utf8'
+    );
+    const resUnpaid = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: unpaidRefund,
+        headers: { 'x-paystack-signature': signPaystack(unpaidRefund) },
+      }),
+      resUnpaid
+    );
+    expect(resUnpaid.statusCode).toBe(409);
+  });
+
+  it('19. Recovers stuck email sending state after timeout and preserves skipped email when Resend is unconfigured', async () => {
+    const book = await getTrustedBook('the-human-dimension');
+    expect(book).not.toBeNull();
+
+    // Stuck 'sending' order older than 5 minutes can be recovered
+    const staleOrder = {
+      reference: 'JTH-stuck-email-1',
+      book_id: 'the-human-dimension',
+      customer_email: 'buyer@example.com',
+      amount_kobo: 300000,
+      currency: 'NGN',
+      status: 'paid' as const,
+      email_status: 'sending' as const,
+      email_attempts: 1,
+      download_count: 0,
+      updated_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+    };
+    mockState.orders.push(staleOrder);
+
+    const recovered = await fulfillPaidOrderIdempotently(staleOrder, book!);
+    expect(recovered.emailSent).toBe(true);
+    expect(mockState.orders[0].email_status).toBe('sent');
+    expect(mockState.resendCalls.length).toBe(1);
+
+    // Missing Resend config skips email without failing checkout/download
+    const prevKey = process.env.RESEND_API_KEY;
+    const prevFrom = process.env.RESEND_FROM_EMAIL;
+    process.env.RESEND_API_KEY = '';
+    process.env.RESEND_FROM_EMAIL = '';
+
+    try {
+      const initRes = createMockRes();
+      await initializeHandler(
+        createMockReq({ body: { bookId: 'the-human-dimension', email: 'direct@example.com' } }),
+        initRes
+      );
+      const ref = initRes.body.reference;
+      mockState.paystackVerifyResponse.data.reference = ref;
+      mockState.paystackVerifyResponse.data.customer.email = 'direct@example.com';
+
+      const verifyRes = createMockRes();
+      await verifyHandler(createMockReq({ body: { reference: ref } }), verifyRes);
+      expect(verifyRes.statusCode).toBe(200);
+      expect(verifyRes.body.verified).toBe(true);
+      expect(verifyRes.body.emailSent).toBe(false);
+
+      const dlRes = createMockRes();
+      await downloadHandler(createMockReq({ body: { token: verifyRes.body.downloadToken } }), dlRes);
+      expect(dlRes.statusCode).toBe(200);
+    } finally {
+      process.env.RESEND_API_KEY = prevKey;
+      process.env.RESEND_FROM_EMAIL = prevFrom;
+    }
+  });
+
+  it('20. Retries failed webhook events safely, resets processed_at to NULL on claim, and recovers stale locks', async () => {
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+    mockState.paystackVerifyResponse.data.reference = ref;
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880101, reference: ref, amount: 300000, currency: 'NGN', status: 'success' },
+      }),
+      'utf8'
+    );
+    const sig = signPaystack(payload);
+
+    // 1. Paystack verification failure marks event 'failed' with processed_at = null
+    mockState.failPaystackVerify = true;
+    const failRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody: payload, headers: { 'x-paystack-signature': sig } }),
+      failRes
+    );
+    expect(failRes.statusCode).toBe(502);
+    const failedEvent = mockState.webhookEvents.get('charge.success:880101');
+    expect(failedEvent?.status).toBe('failed');
+    expect(failedEvent?.processed_at).toBeNull();
+    expect(failedEvent?.attempts).toBe(1);
+    expect(mockState.orders[0].status).toBe('pending');
+    expect(mockState.resendCalls.length).toBe(0);
+
+    // 2. Retry succeeds, increments attempts to 2, and sets processed_at on completion
+    mockState.failPaystackVerify = false;
+    const retryRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody: payload, headers: { 'x-paystack-signature': sig } }),
+      retryRes
+    );
+    expect(retryRes.statusCode).toBe(200);
+    const processedEvent = mockState.webhookEvents.get('charge.success:880101');
+    expect(processedEvent?.status).toBe('processed');
+    expect(processedEvent?.processed_at).not.toBeNull();
+    expect(processedEvent?.attempts).toBe(2);
+    expect(mockState.orders[0].status).toBe('paid');
+    expect(mockState.resendCalls.length).toBe(1);
+
+    // 3. Stale processing lock (>300s) can be reclaimed without duplicate fulfillment
+    mockState.webhookEvents.set('charge.success:880102', {
+      event_id: 'charge.success:880102',
+      event_type: 'charge.success',
+      reference: ref,
+      signature_version: 'current',
+      status: 'processing',
+      locked_at: new Date(Date.now() - 400 * 1000).toISOString(),
+      attempts: 1,
+      processed_at: null,
+      claim_token: '11111111-1111-4111-8111-111111111111',
+    });
+    const stalePayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880102, reference: ref, amount: 300000, currency: 'NGN', status: 'success' },
+      }),
+      'utf8'
+    );
+    const staleRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: stalePayload,
+        headers: { 'x-paystack-signature': signPaystack(stalePayload) },
+      }),
+      staleRes
+    );
+    expect(staleRes.statusCode).toBe(200);
+    expect(mockState.webhookEvents.get('charge.success:880102')?.status).toBe('processed');
+    expect(mockState.webhookEvents.get('charge.success:880102')?.attempts).toBe(2);
+    expect(mockState.resendCalls.length).toBe(1);
+  });
+
+  it('21. Handles webhook DB update failure, crash recovery after order transition, and invalid RPC params', async () => {
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+    mockState.paystackVerifyResponse.data.reference = ref;
+
+    // 1. DB update failure during webhook marks event 'failed' so retry can recover
+    const dbFailPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880201, reference: ref, amount: 300000, currency: 'NGN', status: 'success' },
+      }),
+      'utf8'
+    );
+    mockState.failNextOrderUpdate = true;
+    const dbFailRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: dbFailPayload,
+        headers: { 'x-paystack-signature': signPaystack(dbFailPayload) },
+      }),
+      dbFailRes
+    );
+    expect(dbFailRes.statusCode).toBe(500);
+    expect(mockState.webhookEvents.get('charge.success:880201')?.status).toBe('failed');
+    expect(mockState.orders[0].status).toBe('pending');
+
+    // 2. Serverless crash simulation: order is already 'paid' + email 'sent', while webhook lock is stale 'processing'
+    mockState.orders[0].status = 'paid';
+    mockState.orders[0].paystack_transaction_id = '999001';
+    mockState.orders[0].email_status = 'sent';
+    mockState.webhookEvents.set('charge.success:880202', {
+      event_id: 'charge.success:880202',
+      event_type: 'charge.success',
+      reference: ref,
+      signature_version: 'current',
+      status: 'processing',
+      locked_at: new Date(Date.now() - 400 * 1000).toISOString(),
+      attempts: 1,
+      processed_at: null,
+      claim_token: '22222222-2222-4222-8222-222222222222',
+    });
+    const crashPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880202, reference: ref, amount: 300000, currency: 'NGN', status: 'success' },
+      }),
+      'utf8'
+    );
+    const crashRecoveryRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: crashPayload,
+        headers: { 'x-paystack-signature': signPaystack(crashPayload) },
+      }),
+      crashRecoveryRes
+    );
+    expect(crashRecoveryRes.statusCode).toBe(200);
+    expect(mockState.webhookEvents.get('charge.success:880202')?.status).toBe('processed');
+    expect(mockState.resendCalls.length).toBe(0);
+
+    // 3. Invalid/oversized event IDs (>255 chars) are rejected with HTTP 400 before claiming
+    const oversizedEventPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 'x'.repeat(260), reference: ref },
+      }),
+      'utf8'
+    );
+    const invalidIdRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: oversizedEventPayload,
+        headers: { 'x-paystack-signature': signPaystack(oversizedEventPayload) },
+      }),
+      invalidIdRes
+    );
+    expect(invalidIdRes.statusCode).toBe(400);
+
+    // 4. Pre-existing event (migrated with default status = 'processed') is never reclaimed
+    mockState.webhookEvents.set('charge.success:legacy-001', {
+      event_id: 'charge.success:legacy-001',
+      event_type: 'charge.success',
+      reference: ref,
+      signature_version: null,
+      status: 'processed',
+      locked_at: new Date(Date.now() - 86400 * 1000).toISOString(),
+      attempts: 1,
+      processed_at: new Date(Date.now() - 86400 * 1000).toISOString(),
+      claim_token: null,
+    });
+    const legacyPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 'legacy-001', reference: ref, amount: 300000, currency: 'NGN', status: 'success' },
+      }),
+      'utf8'
+    );
+    const legacyRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: legacyPayload,
+        headers: { 'x-paystack-signature': signPaystack(legacyPayload) },
+      }),
+      legacyRes
+    );
+    expect(legacyRes.statusCode).toBe(200);
+    expect(legacyRes.body.duplicate).toBe(true);
+    expect(mockState.webhookEvents.get('charge.success:legacy-001')?.attempts).toBe(1);
+
+    // 5. If complete_webhook_event returns false (e.g. lock lost/reclaimed), handler returns 500
+    mockState.failCompleteWebhookRpc = true;
+    const lostLockPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880203, reference: ref, amount: 300000, currency: 'NGN', status: 'success' },
+      }),
+      'utf8'
+    );
+    const lostLockRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: lostLockPayload,
+        headers: { 'x-paystack-signature': signPaystack(lostLockPayload) },
+      }),
+      lostLockRes
+    );
+    expect(lostLockRes.statusCode).toBe(500);
+    expect(mockState.webhookEvents.get('charge.success:880203')?.status).toBe('failed');
+  });
+
+  it('22. Rejects stale workers attempting to complete or fail a reclaimed claim', async () => {
+    const { getServiceSupabase } = await import('../api/_lib/supabase');
+    const supabase = getServiceSupabase();
+
+    // Worker 1 claims event
+    const claim1 = await supabase.rpc('claim_webhook_event', {
+      p_event_id: 'charge.success:stale-owner-1',
+      p_event_type: 'charge.success',
+      p_reference: 'JTH-stale-owner-ref',
+      p_stale_seconds: 300,
+    });
+    expect(claim1.error).toBeNull();
+    const token1 = claim1.data[0].claim_token;
+    expect(claim1.data[0].claim_status).toBe('claimed');
+    expect(token1).toBeTruthy();
+
+    // Simulate lock going stale and Worker 2 reclaiming it
+    const row = mockState.webhookEvents.get('charge.success:stale-owner-1')!;
+    row.locked_at = new Date(Date.now() - 400 * 1000).toISOString();
+
+    const claim2 = await supabase.rpc('claim_webhook_event', {
+      p_event_id: 'charge.success:stale-owner-1',
+      p_event_type: 'charge.success',
+      p_reference: 'JTH-stale-owner-ref',
+      p_stale_seconds: 300,
+    });
+    expect(claim2.error).toBeNull();
+    const token2 = claim2.data[0].claim_token;
+    expect(claim2.data[0].claim_status).toBe('claimed');
+    expect(token2).toBeTruthy();
+    expect(token2).not.toBe(token1);
+
+    // Stale Worker 1 attempts to fail or complete using token1 -> must be rejected (false)
+    const staleFail = await supabase.rpc('fail_webhook_event', {
+      p_event_id: 'charge.success:stale-owner-1',
+      p_claim_token: token1,
+    });
+    expect(staleFail.error).toBeNull();
+    expect(staleFail.data).toBe(false);
+    expect(row.status).toBe('processing');
+
+    const staleComplete = await supabase.rpc('complete_webhook_event', {
+      p_event_id: 'charge.success:stale-owner-1',
+      p_claim_token: token1,
+    });
+    expect(staleComplete.error).toBeNull();
+    expect(staleComplete.data).toBe(false);
+    expect(row.status).toBe('processing');
+
+    // Active Worker 2 completes using token2 -> succeeds (true)
+    const activeComplete = await supabase.rpc('complete_webhook_event', {
+      p_event_id: 'charge.success:stale-owner-1',
+      p_claim_token: token2,
+    });
+    expect(activeComplete.error).toBeNull();
+    expect(activeComplete.data).toBe(true);
+    expect(row.status).toBe('processed');
+    expect(row.claim_token).toBeNull();
+
+    // Invalid or oversized p_signature_version is rejected with SQLSTATE 22023
+    const badSigVer = await supabase.rpc('claim_webhook_event', {
+      p_event_id: 'charge.success:bad-sig-ver-1',
+      p_event_type: 'charge.success',
+      p_reference: 'JTH-bad-sig-ver',
+      p_signature_version: 'unexpected-version',
+      p_stale_seconds: 300,
+    });
+    expect(badSigVer.error).toBeTruthy();
+    expect(badSigVer.error.code).toBe('22023');
+
+    const validSigVer = await supabase.rpc('claim_webhook_event', {
+      p_event_id: 'charge.success:valid-sig-ver-1',
+      p_event_type: 'charge.success',
+      p_reference: 'JTH-valid-sig-ver',
+      p_signature_version: 'paystack-signature:rotated_1',
+      p_stale_seconds: 300,
+    });
+    expect(validSigVer.error).toBeNull();
+    expect(validSigVer.data[0].claim_status).toBe('claimed');
+  });
+
+  it('23. Handles simultaneous stale-lock reclamations safely and returns 500 on database RPC errors', async () => {
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+    mockState.paystackVerifyResponse.data.reference = ref;
+
+    // 1. Two simultaneous stale-lock reclamations: only one reclaims & processes, the other receives 409
+    mockState.webhookEvents.set('charge.success:880301', {
+      event_id: 'charge.success:880301',
+      event_type: 'charge.success',
+      reference: ref,
+      signature_version: 'current',
+      status: 'processing',
+      locked_at: new Date(Date.now() - 400 * 1000).toISOString(),
+      attempts: 1,
+      processed_at: null,
+      claim_token: '33333333-3333-4333-8333-333333333333',
+    });
+
+    const staleRacePayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880301, reference: ref, amount: 300000, currency: 'NGN', status: 'success' },
+      }),
+      'utf8'
+    );
+    const sig = signPaystack(staleRacePayload);
+
+    const resA = createMockRes();
+    const resB = createMockRes();
+    await Promise.all([
+      webhookHandler(createMockReq({ rawBody: staleRacePayload, headers: { 'x-paystack-signature': sig } }), resA),
+      webhookHandler(createMockReq({ rawBody: staleRacePayload, headers: { 'x-paystack-signature': sig } }), resB),
+    ]);
+
+    expect([resA.statusCode, resB.statusCode].sort()).toEqual([200, 409]);
+    expect(mockState.webhookEvents.get('charge.success:880301')?.status).toBe('processed');
+    expect(mockState.webhookEvents.get('charge.success:880301')?.attempts).toBe(2);
+    expect(mockState.resendCalls.length).toBe(1);
+
+    // 2. Database RPC error on claim_webhook_event -> HTTP 500
+    mockState.failClaimWebhookRpc = true;
+    const claimErrPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880302, reference: ref },
+      }),
+      'utf8'
+    );
+    const claimErrRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: claimErrPayload,
+        headers: { 'x-paystack-signature': signPaystack(claimErrPayload) },
+      }),
+      claimErrRes
+    );
+    expect(claimErrRes.statusCode).toBe(500);
+    mockState.failClaimWebhookRpc = false;
+
+    // 3. Database RPC error on complete_webhook_event -> HTTP 500 (never reports success)
+    mockState.errorCompleteWebhookRpc = true;
+    const completeErrPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880303, reference: ref },
+      }),
+      'utf8'
+    );
+    const completeErrRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: completeErrPayload,
+        headers: { 'x-paystack-signature': signPaystack(completeErrPayload) },
+      }),
+      completeErrRes
+    );
+    expect(completeErrRes.statusCode).toBe(500);
+    expect(mockState.webhookEvents.get('charge.success:880303')?.status).toBe('failed');
+  });
+
+  it('24. Rejects malformed event IDs, preserves errors when fail RPC fails, hardens refunds, handles fulfillment failure & unexpected exceptions', async () => {
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+    mockState.paystackVerifyResponse.data.reference = ref;
+
+    // 1. Object data.id, empty data.id, and missing event.event are rejected with 400
+    for (const badBody of [
+      { event: 'charge.success', data: { id: { nested: 1 }, reference: ref } },
+      { event: 'charge.success', data: { id: '   ', reference: ref } },
+      { event: '', data: { id: 123, reference: ref } },
+    ]) {
+      const p = Buffer.from(JSON.stringify(badBody), 'utf8');
+      const r = createMockRes();
+      await webhookHandler(
+        createMockReq({ rawBody: p, headers: { 'x-paystack-signature': signPaystack(p) } }),
+        r
+      );
+      expect(r.statusCode).toBe(400);
+    }
+
+    // 2. Failed fail_webhook_event RPC preserves original processing error (502)
+    mockState.failPaystackVerify = true;
+    mockState.failFailWebhookRpc = true;
+    const failRpcPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880401, reference: ref },
+      }),
+      'utf8'
+    );
+    const failRpcRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: failRpcPayload,
+        headers: { 'x-paystack-signature': signPaystack(failRpcPayload) },
+      }),
+      failRpcRes
+    );
+    expect(failRpcRes.statusCode).toBe(502);
+    mockState.failPaystackVerify = false;
+    mockState.failFailWebhookRpc = false;
+
+    // 3. Fulfillment returning a failure marks event 'failed' and returns 502
+    mockState.failResendEmail = true;
+    const fulfillFailPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880402, reference: ref, amount: 300000, currency: 'NGN', status: 'success' },
+      }),
+      'utf8'
+    );
+    const fulfillFailRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: fulfillFailPayload,
+        headers: { 'x-paystack-signature': signPaystack(fulfillFailPayload) },
+      }),
+      fulfillFailRes
+    );
+    expect(fulfillFailRes.statusCode).toBe(502);
+    expect(mockState.webhookEvents.get('charge.success:880402')?.status).toBe('failed');
+    mockState.failResendEmail = false;
+
+    // 4. Refund update affecting 0 rows when order is not 'refunded' returns 409 and marks event 'failed'
+    mockState.orders[0].status = 'paid';
+    mockState.orders[0].paystack_transaction_id = '999001';
+    mockState.paystackRefundResponse.data.transaction = '999001';
+    mockState.paystackRefundResponse.data.transaction_reference = ref;
+    mockState.simulateZeroRowRefundUpdate = true;
+    const zeroRowRefundPayload = Buffer.from(
+      JSON.stringify({
+        event: 'refund.processed',
+        data: {
+          id: 880403,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: true,
+          transaction_reference: ref,
+          transaction: '999001',
+        },
+      }),
+      'utf8'
+    );
+    const zeroRowRefundRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: zeroRowRefundPayload,
+        headers: { 'x-paystack-signature': signPaystack(zeroRowRefundPayload) },
+      }),
+      zeroRowRefundRes
+    );
+    expect(zeroRowRefundRes.statusCode).toBe(409);
+    expect(mockState.webhookEvents.get('refund.processed:880403')?.status).toBe('failed');
+
+    // 5. Concurrent refund processing for the same paid order succeeds safely
+    const refundA = Buffer.from(
+      JSON.stringify({
+        event: 'refund.processed',
+        data: {
+          id: 880404,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: true,
+          transaction_reference: ref,
+          transaction: '999001',
+        },
+      }),
+      'utf8'
+    );
+    const refundB = Buffer.from(
+      JSON.stringify({
+        event: 'refund.processed',
+        data: {
+          id: 880405,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: true,
+          transaction_reference: ref,
+          transaction: '999001',
+        },
+      }),
+      'utf8'
+    );
+    const resRefA = createMockRes();
+    const resRefB = createMockRes();
+    await Promise.all([
+      webhookHandler(
+        createMockReq({ rawBody: refundA, headers: { 'x-paystack-signature': signPaystack(refundA) } }),
+        resRefA
+      ),
+      webhookHandler(
+        createMockReq({ rawBody: refundB, headers: { 'x-paystack-signature': signPaystack(refundB) } }),
+        resRefB
+      ),
+    ]);
+    expect(resRefA.statusCode).toBe(200);
+    expect(resRefB.statusCode).toBe(200);
+    expect(mockState.orders[0].status).toBe('refunded');
+
+    // 6. Unexpected exception thrown after claiming marks event 'failed' and returns 500
+    mockState.orders[0].status = 'paid';
+    const deliveryMod = await import('../api/_lib/delivery');
+    const spy = vi
+      .spyOn(deliveryMod, 'fulfillPaidOrderIdempotently')
+      .mockRejectedValueOnce(new Error('unexpected crash'));
+
+    const crashAfterClaimPayload = Buffer.from(
+      JSON.stringify({
+        event: 'charge.success',
+        data: { id: 880406, reference: ref, amount: 300000, currency: 'NGN', status: 'success' },
+      }),
+      'utf8'
+    );
+    const crashAfterClaimRes = createMockRes();
+    try {
+      await webhookHandler(
+        createMockReq({
+          rawBody: crashAfterClaimPayload,
+          headers: { 'x-paystack-signature': signPaystack(crashAfterClaimPayload) },
+        }),
+        crashAfterClaimRes
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(crashAfterClaimRes.statusCode).toBe(500);
+    expect(mockState.webhookEvents.get('charge.success:880406')?.status).toBe('failed');
+  });
+
+  it('25. Validates string/unsafe-number event IDs, UUID claim tokens, init/RPC exceptions, and webhook amount/email/book mismatches', async () => {
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+    mockState.paystackVerifyResponse.data.reference = ref;
+
+    // 1. Unsafe numeric event IDs (> MAX_SAFE_INTEGER or float) are rejected with 400
+    for (const unsafeId of [9007199254740992, 123.45]) {
+      const p = Buffer.from(
+        JSON.stringify({ event: 'charge.success', data: { id: unsafeId, reference: ref } }),
+        'utf8'
+      );
+      const r = createMockRes();
+      await webhookHandler(
+        createMockReq({ rawBody: p, headers: { 'x-paystack-signature': signPaystack(p) } }),
+        r
+      );
+      expect(r.statusCode).toBe(400);
+    }
+
+    // 2. Webhook amount, email, and book ID mismatches -> 400 + event marked 'failed' + order remains 'pending'
+    mockState.paystackVerifyResponse.data.amount = 100;
+    const amtPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'str_amt_1', reference: ref } }),
+      'utf8'
+    );
+    const amtRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody: amtPayload, headers: { 'x-paystack-signature': signPaystack(amtPayload) } }),
+      amtRes
+    );
+    expect(amtRes.statusCode).toBe(400);
+    expect(mockState.webhookEvents.get('charge.success:str_amt_1')?.status).toBe('failed');
+
+    mockState.paystackVerifyResponse.data.amount = 300000;
+    mockState.paystackVerifyResponse.data.customer.email = 'wrong@example.com';
+    const emailPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'str_email_1', reference: ref } }),
+      'utf8'
+    );
+    const emailRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody: emailPayload, headers: { 'x-paystack-signature': signPaystack(emailPayload) } }),
+      emailRes
+    );
+    expect(emailRes.statusCode).toBe(400);
+    expect(mockState.webhookEvents.get('charge.success:str_email_1')?.status).toBe('failed');
+
+    mockState.paystackVerifyResponse.data.customer.email = 'buyer@example.com';
+    mockState.paystackVerifyResponse.data.metadata = { book_id: 'wrong-book' };
+    const bookPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'str_book_1', reference: ref } }),
+      'utf8'
+    );
+    const bookRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody: bookPayload, headers: { 'x-paystack-signature': signPaystack(bookPayload) } }),
+      bookRes
+    );
+    expect(bookRes.statusCode).toBe(400);
+    expect(mockState.webhookEvents.get('charge.success:str_book_1')?.status).toBe('failed');
+    expect(mockState.orders[0].status).toBe('pending');
+
+    mockState.paystackVerifyResponse.data.metadata = { book_id: 'the-human-dimension' };
+
+    // 3. Invalid claim_token (non-UUID) -> HTTP 500 without running handler
+    mockState.invalidClaimTokenMock = true;
+    const badTokPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'str_tok_1', reference: ref } }),
+      'utf8'
+    );
+    const badTokRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody: badTokPayload, headers: { 'x-paystack-signature': signPaystack(badTokPayload) } }),
+      badTokRes
+    );
+    expect(badTokRes.statusCode).toBe(500);
+    mockState.invalidClaimTokenMock = false;
+
+    // 4. getServiceSupabase() exception -> HTTP 500
+    const supaMod = await import('../api/_lib/supabase');
+    const supaSpy = vi.spyOn(supaMod, 'getServiceSupabase').mockImplementationOnce(() => {
+      throw new Error('supabase init failed');
+    });
+    const initErrPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'str_supa_1', reference: ref } }),
+      'utf8'
+    );
+    const initErrRes = createMockRes();
+    try {
+      await webhookHandler(
+        createMockReq({
+          rawBody: initErrPayload,
+          headers: { 'x-paystack-signature': signPaystack(initErrPayload) },
+        }),
+        initErrRes
+      );
+    } finally {
+      supaSpy.mockRestore();
+    }
+    expect(initErrRes.statusCode).toBe(500);
+
+    // 5. claim_webhook_event RPC exception -> HTTP 500
+    mockState.throwClaimWebhookRpc = true;
+    const claimExPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'str_claim_ex', reference: ref } }),
+      'utf8'
+    );
+    const claimExRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: claimExPayload,
+        headers: { 'x-paystack-signature': signPaystack(claimExPayload) },
+      }),
+      claimExRes
+    );
+    expect(claimExRes.statusCode).toBe(500);
+    mockState.throwClaimWebhookRpc = false;
+
+    // 6. fail_webhook_event RPC exception -> markEventFailed catches it and preserves original 502
+    mockState.failPaystackVerify = true;
+    mockState.throwFailWebhookRpc = true;
+    const failExPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'str_fail_ex', reference: ref } }),
+      'utf8'
+    );
+    const failExRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: failExPayload,
+        headers: { 'x-paystack-signature': signPaystack(failExPayload) },
+      }),
+      failExRes
+    );
+    expect(failExRes.statusCode).toBe(502);
+    mockState.failPaystackVerify = false;
+    mockState.throwFailWebhookRpc = false;
+
+    // 7. complete_webhook_event RPC exception -> calls markEventFailed(), marks 'failed', returns 500
+    mockState.throwCompleteWebhookRpc = true;
+    const compExPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'str_comp_ex', reference: ref } }),
+      'utf8'
+    );
+    const compExRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: compExPayload,
+        headers: { 'x-paystack-signature': signPaystack(compExPayload) },
+      }),
+      compExRes
+    );
+    expect(compExRes.statusCode).toBe(500);
+    expect(mockState.webhookEvents.get('charge.success:str_comp_ex')?.status).toBe('failed');
+    mockState.throwCompleteWebhookRpc = false;
+
+    // 8. Valid string event ID succeeds -> HTTP 200
+    const validStrPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'evt_str_12345', reference: ref } }),
+      'utf8'
+    );
+    const validStrRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: validStrPayload,
+        headers: { 'x-paystack-signature': signPaystack(validStrPayload) },
+      }),
+      validStrRes
+    );
+    expect(validStrRes.statusCode).toBe(200);
+    expect(mockState.webhookEvents.get('charge.success:evt_str_12345')?.status).toBe('processed');
+  });
+
+  it('26. Supports Paystack-Signature and legacy X-Paystack-Signature, nested refund tx IDs, rejects partial/malformed refunds, and logs unknown events', async () => {
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+    mockState.paystackVerifyResponse.data.reference = ref;
+
+    // 1. Modern Paystack-Signature header signed with PAYSTACK_WEBHOOK_SECRET succeeds
+    const modernPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 'modern_sig_1', reference: ref } }),
+      'utf8'
+    );
+    const modernRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: modernPayload,
+        headers: {
+          'paystack-signature': signPaystackModern(modernPayload),
+        },
+      }),
+      modernRes
+    );
+    expect(modernRes.statusCode).toBe(200);
+    expect(mockState.orders[0].status).toBe('paid');
+
+    // 2. Invalid Paystack-Signature header is rejected with 401
+    const badModernRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: modernPayload,
+        headers: {
+          'paystack-signature': signPaystackModern(modernPayload, { secret: 'wrong_secret_value' }),
+        },
+      }),
+      badModernRes
+    );
+    expect(badModernRes.statusCode).toBe(401);
+
+    // 3. Legacy X-Paystack-Signature signed with PAYSTACK_SECRET_KEY is accepted (unknown event acknowledged safely)
+    const unknownEventPayload = Buffer.from(
+      JSON.stringify({ event: 'transfer.success', data: { id: 'unk_1' } }),
+      'utf8'
+    );
+    const unknownRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: unknownEventPayload,
+        headers: {
+          'x-paystack-signature': signPaystack(unknownEventPayload, process.env.PAYSTACK_SECRET_KEY!),
+        },
+      }),
+      unknownRes
+    );
+    expect(unknownRes.statusCode).toBe(200);
+    expect(mockState.webhookEvents.get('transfer.success:unk_1')?.status).toBe('processed');
+
+    // 4. Malformed Paystack refund API transaction payloads (object without id, array) -> 502, order remains 'paid'
+    mockState.orders[0].paystack_transaction_id = '555003';
+    for (const [idx, badTx] of [{ foo: 'bar' }, [555003]].entries()) {
+      const refundId = 910100 + idx;
+      mockState.paystackRefundResponse.data = {
+        id: refundId,
+        status: 'processed',
+        currency: 'NGN',
+        amount: 300000,
+        deducted_amount: 300000,
+        fully_deducted: true,
+        transaction: badTx,
+      };
+      const badRefund = Buffer.from(
+        JSON.stringify({
+          event: 'refund.processed',
+          data: {
+            id: refundId,
+            transaction_reference: ref,
+          },
+        }),
+        'utf8'
+      );
+      const r = createMockRes();
+      await webhookHandler(
+        createMockReq({
+          rawBody: badRefund,
+          headers: { 'paystack-signature': signPaystackModern(badRefund) },
+        }),
+        r
+      );
+      expect(r.statusCode).toBe(502);
+      expect(mockState.webhookEvents.get(`refund.processed:${refundId}`)?.status).toBe('failed');
+      expect(mockState.orders[0].status).toBe('paid');
+    }
+
+    // 5. Partial refund (amount < order.amount_kobo or fully_deducted: false) -> 409, order remains 'paid'
+    for (const [idx, partialData] of [
+      {
+        id: 910201,
+        status: 'processed',
+        currency: 'NGN',
+        transaction_reference: ref,
+        transaction: { id: 555003 },
+        amount: 100000,
+        deducted_amount: 100000,
+        fully_deducted: true,
+      },
+      {
+        id: 910202,
+        status: 'processed',
+        currency: 'NGN',
+        transaction_reference: ref,
+        transaction: '555003',
+        amount: 300000,
+        deducted_amount: 300000,
+        fully_deducted: false,
+      },
+    ].entries()) {
+      mockState.paystackRefundResponse.data = partialData;
+      const partialPayload = Buffer.from(
+        JSON.stringify({
+          event: 'refund.processed',
+          data: { id: partialData.id, transaction_reference: ref },
+        }),
+        'utf8'
+      );
+      const r = createMockRes();
+      await webhookHandler(
+        createMockReq({
+          rawBody: partialPayload,
+          headers: { 'paystack-signature': signPaystackModern(partialPayload) },
+        }),
+        r
+      );
+      expect(r.statusCode).toBe(409);
+      expect(mockState.orders[0].status).toBe('paid');
+      expect(mockState.webhookEvents.get(`refund.processed:${partialData.id}`)?.status).toBe('failed');
+    }
+
+    // 6. Full refund with nested transaction object { id: 555003 } -> 200, order becomes 'refunded'
+    mockState.paystackRefundResponse.data = {
+      id: 910301,
+      status: 'processed',
+      currency: 'NGN',
+      transaction_reference: ref,
+      transaction: { id: 555003 },
+      amount: 300000,
+      deducted_amount: 300000,
+      fully_deducted: true,
+    };
+    const fullRefundPayload = Buffer.from(
+      JSON.stringify({
+        event: 'refund.processed',
+        data: {
+          id: 910301,
+          transaction_reference: ref,
+        },
+      }),
+      'utf8'
+    );
+    const fullRefundRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: fullRefundPayload,
+        headers: { 'paystack-signature': signPaystackModern(fullRefundPayload) },
+      }),
+      fullRefundRes
+    );
+    expect(fullRefundRes.statusCode).toBe(200);
+    expect(mockState.orders[0].status).toBe('refunded');
+    expect(mockState.webhookEvents.get('refund.processed:910301')?.status).toBe('processed');
+  });
+
+  it('27. Enforces Paystack-Signature (t=...,v1=KEY_ID:SIG) vs legacy X-Paystack-Signature rules, rotation, tolerances & raw-body integrity', async () => {
+    const payloadObj = { event: 'transfer.success', data: { id: 'sig_matrix_1' } };
+    const rawBody = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 1. Valid modern signature
+    const validModernRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody,
+        headers: { 'paystack-signature': signPaystackModern(rawBody, { timestamp: nowSec }) },
+      }),
+      validModernRes
+    );
+    expect(validModernRes.statusCode).toBe(200);
+
+    // 2. Invalid modern signature
+    const invalidModernRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody,
+        headers: {
+          'paystack-signature': signPaystackModern(rawBody, {
+            secret: 'whsec_wrong_secret',
+            timestamp: nowSec,
+          }),
+        },
+      }),
+      invalidModernRes
+    );
+    expect(invalidModernRes.statusCode).toBe(401);
+
+    // 3. Missing modern timestamp
+    const onlyV1 = signPaystackModern(rawBody, { timestamp: nowSec }).split(',')[1];
+    const missingTsRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody, headers: { 'paystack-signature': onlyV1 } }),
+      missingTsRes
+    );
+    expect(missingTsRes.statusCode).toBe(401);
+
+    // 4. Expired timestamp (> 300s old)
+    const expiredRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody,
+        headers: { 'paystack-signature': signPaystackModern(rawBody, { timestamp: nowSec - 400 }) },
+      }),
+      expiredRes
+    );
+    expect(expiredRes.statusCode).toBe(401);
+
+    // 5. Future timestamp outside tolerance (> 300s ahead)
+    const futureRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody,
+        headers: { 'paystack-signature': signPaystackModern(rawBody, { timestamp: nowSec + 400 }) },
+      }),
+      futureRes
+    );
+    expect(futureRes.statusCode).toBe(401);
+
+    // 6. Multiple v1 signatures during rotation (first invalid/old, second valid)
+    const validPart = signPaystackModern(rawBody, {
+      secret: process.env.PAYSTACK_WEBHOOK_SECRET!,
+      timestamp: nowSec,
+      keyId: 'whk_new',
+    }).split(',')[1];
+    const multiHeader = `t=${nowSec},v1=whk_old:${'0'.repeat(128)},${validPart}`;
+    const multiRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: Buffer.from(JSON.stringify({ event: 'transfer.success', data: { id: 'sig_matrix_2' } }), 'utf8'),
+        headers: { 'paystack-signature': multiHeader },
+      }),
+      multiRes
+    );
+    // Note: multiHeader was signed for rawBody (sig_matrix_1), so test it against rawBody
+    expect(multiRes.statusCode).toBe(401);
+    const multiResValid = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody, headers: { 'paystack-signature': multiHeader } }),
+      multiResValid
+    );
+    expect(multiResValid.statusCode).toBe(200);
+
+    // 7. Valid modern signature with previous rotation secret
+    const prevRotRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody,
+        headers: {
+          'paystack-signature': signPaystackModern(rawBody, {
+            secret: process.env.PAYSTACK_WEBHOOK_SECRET_PREVIOUS!,
+            timestamp: nowSec,
+            keyId: 'whk_prev',
+          }),
+        },
+      }),
+      prevRotRes
+    );
+    expect(prevRotRes.statusCode).toBe(200);
+
+    // 8. Valid legacy signature (PAYSTACK_SECRET_KEY) and invalid legacy signature
+    const validLegacyRes = createMockRes();
+    await webhookHandler(
+      createMockReq({ rawBody, headers: { 'x-paystack-signature': signPaystack(rawBody) } }),
+      validLegacyRes
+    );
+    expect(validLegacyRes.statusCode).toBe(200);
+
+    const invalidLegacyRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody,
+        headers: { 'x-paystack-signature': signPaystack(rawBody, 'sk_test_wrong_key') },
+      }),
+      invalidLegacyRes
+    );
+    expect(invalidLegacyRes.statusCode).toBe(401);
+
+    // 9. Modern header present but invalid while legacy header is valid -> MUST reject (401, no fallback)
+    const noFallbackRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody,
+        headers: {
+          'paystack-signature': signPaystackModern(rawBody, { secret: 'whsec_invalid', timestamp: nowSec }),
+          'x-paystack-signature': signPaystack(rawBody),
+        },
+      }),
+      noFallbackRes
+    );
+    expect(noFallbackRes.statusCode).toBe(401);
+
+    // 10. Raw-body whitespace/formatting change invalidates both modern & legacy signatures
+    const spacedBody = Buffer.from(JSON.stringify(payloadObj, null, 2), 'utf8');
+    const wsModernRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: spacedBody,
+        headers: { 'paystack-signature': signPaystackModern(rawBody, { timestamp: nowSec }) },
+      }),
+      wsModernRes
+    );
+    expect(wsModernRes.statusCode).toBe(401);
+
+    // 11. Malformed headers, malformed key IDs, excessive v1 entries, and oversized header -> 401
+    const tooManyV1 = `t=${nowSec},${Array.from({ length: 6 }, (_, i) => `v1=whk_k${i}:${'a'.repeat(128)}`).join(',')}`;
+    for (const malformed of [
+      '',
+      'garbage',
+      `t=abc,v1=whk_k:${'a'.repeat(128)}`,
+      `t=${nowSec},v1=missingcolon`,
+      `t=${nowSec},v1=:missingkeyid`,
+      signPaystackModern(rawBody, { timestamp: nowSec, keyId: 'no_prefix_key' }),
+      signPaystackModern(rawBody, { timestamp: nowSec, keyId: 'whk_' }),
+      signPaystackModern(rawBody, { timestamp: nowSec, keyId: 'whk_bad$id' }),
+      tooManyV1,
+      `t=${nowSec},v1=whk_oversized:${'a'.repeat(4100)}`,
+    ]) {
+      const mRes = createMockRes();
+      await webhookHandler(
+        createMockReq({ rawBody, headers: { 'paystack-signature': malformed } }),
+        mRes
+      );
+      expect(mRes.statusCode).toBe(401);
+    }
+
+    // 12. Missing signing secrets -> 401
+    const prevWebhookSecret = process.env.PAYSTACK_WEBHOOK_SECRET;
+    const prevWebhookPrev = process.env.PAYSTACK_WEBHOOK_SECRET_PREVIOUS;
+    const prevSecretKey = process.env.PAYSTACK_SECRET_KEY;
+    process.env.PAYSTACK_WEBHOOK_SECRET = '';
+    process.env.PAYSTACK_WEBHOOK_SECRET_PREVIOUS = '';
+    process.env.PAYSTACK_SECRET_KEY = '';
+    try {
+      const noModernSecretRes = createMockRes();
+      await webhookHandler(
+        createMockReq({
+          rawBody,
+          headers: { 'paystack-signature': signPaystackModern(rawBody, { timestamp: nowSec }) },
+        }),
+        noModernSecretRes
+      );
+      expect(noModernSecretRes.statusCode).toBe(401);
+
+      const noLegacySecretRes = createMockRes();
+      await webhookHandler(
+        createMockReq({
+          rawBody,
+          headers: {
+            'x-paystack-signature': signPaystack(rawBody, prevSecretKey!),
+          },
+        }),
+        noLegacySecretRes
+      );
+      expect(noLegacySecretRes.statusCode).toBe(401);
+    } finally {
+      process.env.PAYSTACK_WEBHOOK_SECRET = prevWebhookSecret;
+      process.env.PAYSTACK_WEBHOOK_SECRET_PREVIOUS = prevWebhookPrev;
+      process.env.PAYSTACK_SECRET_KEY = prevSecretKey;
+    }
+  });
+
+  it('28. Enforces strict refund verification via Paystack GET /refund/:id (numeric strings, fail-closed deduction/missing fields, status, currency, tx matching, duplicates)', async () => {
+    mockState.orders.push({
+      reference: 'JTH-strict-refund-1',
+      book_id: 'the-human-dimension',
+      customer_email: 'buyer@example.com',
+      amount_kobo: 300000,
+      currency: 'NGN',
+      status: 'paid',
+      paystack_transaction_id: '777888',
+    });
+    const ref = 'JTH-strict-refund-1';
+    const sendRefund = async (id: number, apiDataOverrides: Record<string, unknown>) => {
+      mockState.paystackRefundResponse = {
+        status: true,
+        data: {
+          id,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: true,
+          transaction_reference: ref,
+          transaction: '777888',
+          ...apiDataOverrides,
+        },
+      };
+      const payload = Buffer.from(
+        JSON.stringify({
+          event: 'refund.processed',
+          data: {
+            id,
+            transaction_reference: ref,
+          },
+        }),
+        'utf8'
+      );
+      const res = createMockRes();
+      await webhookHandler(
+        createMockReq({
+          rawBody: payload,
+          headers: { 'paystack-signature': signPaystackModern(payload) },
+        }),
+        res
+      );
+      return res;
+    };
+
+    // 1. Invalid status ('pending') -> 409; missing status -> 502 (malformed Paystack response)
+    expect((await sendRefund(920001, { status: 'pending' })).statusCode).toBe(409);
+    expect((await sendRefund(920002, { status: undefined })).statusCode).toBe(502);
+
+    // 2. Mismatched currency -> 400; missing currency -> 502 (malformed Paystack response)
+    expect((await sendRefund(920003, { currency: 'USD' })).statusCode).toBe(400);
+    expect((await sendRefund(920004, { currency: undefined })).statusCode).toBe(502);
+
+    // 3. Mismatched transaction ID -> 409; missing transaction ID -> 502 (malformed Paystack response)
+    expect((await sendRefund(920005, { transaction: '999999' })).statusCode).toBe(409);
+    expect((await sendRefund(920006, { transaction: undefined })).statusCode).toBe(502);
+
+    // 4. Malformed amount / deducted_amount from Paystack API -> 502 (fail closed)
+    let badIdx = 920100;
+    for (const badAmt of ['300000.50', -100, '', '0', 9007199254740992]) {
+      expect((await sendRefund(badIdx++, { amount: badAmt })).statusCode).toBe(502);
+      expect((await sendRefund(badIdx++, { deducted_amount: badAmt })).statusCode).toBe(502);
+    }
+
+    // 5. Missing/ambiguous/contradictory deduction fields fail closed
+    expect((await sendRefund(920201, { amount: undefined })).statusCode).toBe(502);
+    expect((await sendRefund(920202, { deducted_amount: undefined })).statusCode).toBe(502);
+    expect((await sendRefund(920203, { fully_deducted: undefined })).statusCode).toBe(502);
+    expect((await sendRefund(920204, { deducted_amount: 250000 })).statusCode).toBe(409);
+    expect((await sendRefund(920205, { amount: 250000, deducted_amount: 250000 })).statusCode).toBe(409);
+    expect(mockState.orders[0].status).toBe('paid');
+
+    // 6. Digit-only numeric string amount & deducted_amount from Paystack API succeed -> 200, order becomes 'refunded'
+    const strOkRes = await sendRefund(920301, {
+      amount: '300000',
+      deducted_amount: '300000',
+      fully_deducted: true,
+    });
+    expect(strOkRes.statusCode).toBe(200);
+    expect(mockState.orders[0].status).toBe('refunded');
+
+    // 7. Duplicate refund event (same event ID) -> 200 { duplicate: true }
+    const dupRes = await sendRefund(920301, {
+      amount: '300000',
+      deducted_amount: '300000',
+      fully_deducted: true,
+    });
+    expect(dupRes.statusCode).toBe(200);
+    expect(dupRes.body.duplicate).toBe(true);
+  });
+
+  it('29. Validates already-refunded orders strictly and prioritizes transaction_reference / nested transaction over refund reference', async () => {
+    mockState.orders.push(
+      {
+        reference: 'JTH-already-refunded-1',
+        book_id: 'the-human-dimension',
+        customer_email: 'buyer@example.com',
+        amount_kobo: 300000,
+        currency: 'NGN',
+        status: 'refunded',
+        paystack_transaction_id: '666001',
+      },
+      {
+        reference: 'JTH-paid-ref-priority-2',
+        book_id: 'the-human-dimension',
+        customer_email: 'buyer@example.com',
+        amount_kobo: 300000,
+        currency: 'NGN',
+        status: 'paid',
+        paystack_transaction_id: '666002',
+      },
+      {
+        reference: 'JTH-paid-nested-ref-3',
+        book_id: 'the-human-dimension',
+        customer_email: 'buyer@example.com',
+        amount_kobo: 300000,
+        currency: 'NGN',
+        status: 'paid',
+        paystack_transaction_id: '666003',
+      }
+    );
+
+    const sendRawRefund = async (
+      id: number | string,
+      webhookData: Record<string, unknown>,
+      apiData: Record<string, unknown>
+    ) => {
+      mockState.paystackRefundResponse = {
+        status: true,
+        data: { id, ...apiData },
+      };
+      const payload = Buffer.from(
+        JSON.stringify({ event: 'refund.processed', data: { id, ...webhookData } }),
+        'utf8'
+      );
+      const res = createMockRes();
+      await webhookHandler(
+        createMockReq({
+          rawBody: payload,
+          headers: { 'paystack-signature': signPaystackModern(payload) },
+        }),
+        res
+      );
+      return res;
+    };
+
+    const baseApiValidAlreadyRefunded = {
+      status: 'processed',
+      currency: 'NGN',
+      amount: 300000,
+      deducted_amount: 300000,
+      fully_deducted: true,
+      transaction_reference: 'JTH-already-refunded-1',
+      transaction: '666001',
+    };
+
+    // 1a. Already-refunded order with valid duplicate refund (new event ID) -> 200
+    const okDup = await sendRawRefund(
+      930001,
+      { transaction_reference: 'JTH-already-refunded-1' },
+      baseApiValidAlreadyRefunded
+    );
+    expect(okDup.statusCode).toBe(200);
+
+    // 1b. Already-refunded order with missing transaction ID in API response -> 502 (must not skip validation)
+    const missingTx = await sendRawRefund(
+      930002,
+      { transaction_reference: 'JTH-already-refunded-1' },
+      { ...baseApiValidAlreadyRefunded, transaction: undefined }
+    );
+    expect(missingTx.statusCode).toBe(502);
+
+    // 1c. Already-refunded order with mismatched transaction ID -> 409
+    const mismatchTx = await sendRawRefund(
+      930003,
+      { transaction_reference: 'JTH-already-refunded-1' },
+      { ...baseApiValidAlreadyRefunded, transaction: '999999' }
+    );
+    expect(mismatchTx.statusCode).toBe(409);
+
+    // 1d. Already-refunded order with partial refund values -> 409
+    const partialDup = await sendRawRefund(
+      930004,
+      { transaction_reference: 'JTH-already-refunded-1' },
+      { ...baseApiValidAlreadyRefunded, amount: 100000, deducted_amount: 100000 }
+    );
+    expect(partialDup.statusCode).toBe(409);
+
+    // 2. Payload containing BOTH refund data.reference and data.transaction_reference uses transaction_reference
+    const bothRefsRes = await sendRawRefund(
+      930005,
+      {
+        reference: 'RF_own_refund_ref_should_not_be_used',
+        transaction_reference: 'JTH-paid-ref-priority-2',
+      },
+      {
+        status: 'processed',
+        currency: 'NGN',
+        amount: 300000,
+        deducted_amount: 300000,
+        fully_deducted: true,
+        transaction_reference: 'JTH-paid-ref-priority-2',
+        transaction: 666002,
+      }
+    );
+    expect(bothRefsRes.statusCode).toBe(200);
+    expect(mockState.orders[1].status).toBe('refunded');
+    expect(mockState.webhookEvents.get('refund.processed:930005')?.reference).toBe(
+      'JTH-paid-ref-priority-2'
+    );
+
+    // 2b. Webhook supplying a mismatched transaction_reference vs Paystack verified reference -> 400 (no wrong order lookup)
+    const mismatchedWebhookRefRes = await sendRawRefund(
+      930006,
+      { transaction_reference: 'JTH-already-refunded-1' },
+      {
+        status: 'processed',
+        currency: 'NGN',
+        amount: 300000,
+        deducted_amount: 300000,
+        fully_deducted: true,
+        transaction_reference: 'JTH-paid-nested-ref-3',
+        transaction: 666003,
+      }
+    );
+    expect(mismatchedWebhookRefRes.statusCode).toBe(400);
+    expect(mockState.orders[2].status).toBe('paid');
+
+    // 2c. Webhook omitting transaction_reference (only refund data.reference present) still verifies via Paystack API and uses verified reference -> 200
+    const onlyRefundRefRes = await sendRawRefund(
+      930008,
+      { reference: 'RF_own_refund_ref_ignored' },
+      {
+        status: 'processed',
+        currency: 'NGN',
+        amount: 300000,
+        deducted_amount: 300000,
+        fully_deducted: true,
+        transaction_reference: 'JTH-paid-nested-ref-3',
+        transaction: 666003,
+      }
+    );
+    expect(onlyRefundRefRes.statusCode).toBe(200);
+    expect(mockState.orders[2].status).toBe('refunded');
+
+    // Reset order 2 to paid for step 3 (nested transaction object test)
+    mockState.orders[2].status = 'paid';
+
+    // 3. Nested transaction object containing { id, reference } without top-level transaction_reference -> 200
+    const nestedTxRes = await sendRawRefund(
+      930007,
+      {
+        reference: 'RF_ignored_refund_ref',
+        transaction: { id: 666003, reference: 'JTH-paid-nested-ref-3' },
+      },
+      {
+        status: 'processed',
+        currency: 'NGN',
+        amount: 300000,
+        deducted_amount: 300000,
+        fully_deducted: true,
+        transaction: { id: 666003, reference: 'JTH-paid-nested-ref-3' },
+      }
+    );
+    expect(nestedTxRes.statusCode).toBe(200);
+    expect(mockState.orders[2].status).toBe('refunded');
+  });
+
+  it('30. Handles Paystack GET /refund/:id timeouts, HTTP errors, invalid refund IDs, and malformed API responses', async () => {
+    mockState.orders.push({
+      reference: 'JTH-refund-api-guard-1',
+      book_id: 'the-human-dimension',
+      customer_email: 'buyer@example.com',
+      amount_kobo: 300000,
+      currency: 'NGN',
+      status: 'paid',
+      paystack_transaction_id: '888999',
+    });
+    const ref = 'JTH-refund-api-guard-1';
+
+    // 1. Invalid refund IDs (0, -5, 'not_a_number') -> 400 without changing order
+    for (const [idx, badId] of [0, -5, 'not_a_number'].entries()) {
+      const p = Buffer.from(
+        JSON.stringify({ event: 'refund.processed', data: { id: badId, transaction_reference: ref } }),
+        'utf8'
+      );
+      const r = createMockRes();
+      await webhookHandler(
+        createMockReq({ rawBody: p, headers: { 'paystack-signature': signPaystackModern(p) } }),
+        r
+      );
+      expect(r.statusCode).toBe(400);
+      expect(mockState.orders[0].status).toBe('paid');
+      expect(mockState.webhookEvents.get(`refund.processed:${String(badId)}`)?.status).toBe('failed');
+      void idx;
+    }
+
+    // 2. Refund API timeout (throws) -> 502 retryable, event marked 'failed', order stays 'paid'
+    mockState.throwPaystackRefundApi = true;
+    const timeoutPayload = Buffer.from(
+      JSON.stringify({ event: 'refund.processed', data: { id: 940001, transaction_reference: ref } }),
+      'utf8'
+    );
+    const timeoutRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: timeoutPayload,
+        headers: { 'paystack-signature': signPaystackModern(timeoutPayload) },
+      }),
+      timeoutRes
+    );
+    expect(timeoutRes.statusCode).toBe(502);
+    expect(mockState.orders[0].status).toBe('paid');
+    expect(mockState.webhookEvents.get('refund.processed:940001')?.status).toBe('failed');
+    mockState.throwPaystackRefundApi = false;
+
+    // 3. Refund API HTTP 502 -> 502 retryable, event marked 'failed', order stays 'paid'
+    mockState.failPaystackRefundApi = true;
+    const httpErrPayload = Buffer.from(
+      JSON.stringify({ event: 'refund.processed', data: { id: 940002, transaction_reference: ref } }),
+      'utf8'
+    );
+    const httpErrRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: httpErrPayload,
+        headers: { 'paystack-signature': signPaystackModern(httpErrPayload) },
+      }),
+      httpErrRes
+    );
+    expect(httpErrRes.statusCode).toBe(502);
+    expect(mockState.orders[0].status).toBe('paid');
+    expect(mockState.webhookEvents.get('refund.processed:940002')?.status).toBe('failed');
+    mockState.failPaystackRefundApi = false;
+
+    // 4. Malformed Paystack Refund API responses (status: false, mismatched id, missing fully_deducted) -> 502
+    for (const [idx, malformedResp] of [
+      { status: false, data: null },
+      {
+        status: true,
+        data: {
+          id: 999999,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: true,
+          transaction: '888999',
+        },
+      },
+      {
+        status: true,
+        data: {
+          id: 940005,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: 'yes',
+          transaction: '888999',
+        },
+      },
+    ].entries()) {
+      const id = 940003 + idx;
+      mockState.paystackRefundResponse = malformedResp;
+      const p = Buffer.from(
+        JSON.stringify({ event: 'refund.processed', data: { id, transaction_reference: ref } }),
+        'utf8'
+      );
+      const r = createMockRes();
+      await webhookHandler(
+        createMockReq({ rawBody: p, headers: { 'paystack-signature': signPaystackModern(p) } }),
+        r
+      );
+      expect(r.statusCode).toBe(502);
+      expect(mockState.orders[0].status).toBe('paid');
+      expect(mockState.webhookEvents.get(`refund.processed:${id}`)?.status).toBe('failed');
+    }
+
+    // 5. Missing/oversized/malformed transaction_reference & invalid transaction IDs from Paystack API -> 502 (fail closed)
+    for (const [idx, badFields] of [
+      { transaction_reference: undefined, transaction: 888999 },
+      { transaction_reference: 'JTH-' + 'a'.repeat(120), transaction: 888999 },
+      { transaction_reference: 'invalid ref with spaces', transaction: 888999 },
+      { transaction_reference: ref, transaction: 'not_digits' },
+      { transaction_reference: ref, transaction: 0 },
+      { transaction_reference: ref, transaction: -1 },
+    ].entries()) {
+      const id = 940010 + idx;
+      mockState.paystackRefundResponse = {
+        status: true,
+        data: {
+          id,
+          status: 'processed',
+          currency: 'NGN',
+          amount: 300000,
+          deducted_amount: 300000,
+          fully_deducted: true,
+          ...badFields,
+        },
+      };
+      const p = Buffer.from(
+        JSON.stringify({ event: 'refund.processed', data: { id, transaction_reference: ref } }),
+        'utf8'
+      );
+      const r = createMockRes();
+      await webhookHandler(
+        createMockReq({ rawBody: p, headers: { 'paystack-signature': signPaystackModern(p) } }),
+        r
+      );
+      expect(r.statusCode).toBe(502);
+      expect(mockState.orders[0].status).toBe('paid');
+    }
+
+    // 6. Valid numeric transaction ID (888999) + matching transaction_reference -> 200, order becomes 'refunded'
+    mockState.paystackRefundResponse = {
+      status: true,
+      data: {
+        id: 940020,
+        status: 'processed',
+        currency: 'NGN',
+        amount: 300000,
+        deducted_amount: 300000,
+        fully_deducted: true,
+        transaction_reference: ref,
+        transaction: 888999,
+      },
+    };
+    const validNumTxPayload = Buffer.from(
+      JSON.stringify({ event: 'refund.processed', data: { id: 940020, transaction_reference: ref } }),
+      'utf8'
+    );
+    const validNumTxRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: validNumTxPayload,
+        headers: { 'paystack-signature': signPaystackModern(validNumTxPayload) },
+      }),
+      validNumTxRes
+    );
+    expect(validNumTxRes.statusCode).toBe(200);
+    expect(mockState.orders[0].status).toBe('refunded');
+  });
+
+  it('31. Rejects unsafe Paystack verify fields, conflicting refund references, unexpected/duplicate signature fields, forged token claims, and production env fallback', async () => {
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+
+    // 1. Unsafe Paystack /transaction/verify fields -> 502 (fail closed)
+    for (const badVerifyOverride of [
+      { id: 9007199254740992 },
+      { id: 'tx_non_digits' },
+      { amount: 9007199254740992 },
+      { reference: 'bad ref' },
+      { customer: { email: 'not-an-email' } },
+    ]) {
+      const prev = JSON.parse(JSON.stringify(mockState.paystackVerifyResponse));
+      mockState.paystackVerifyResponse = {
+        status: true,
+        data: { ...prev.data, reference: ref, ...badVerifyOverride },
+      };
+      const vr = createMockRes();
+      await verifyHandler(createMockReq({ body: { reference: ref } }), vr);
+      expect(vr.statusCode).toBe(502);
+      mockState.paystackVerifyResponse = prev;
+    }
+
+    // 2. Conflicting transaction_reference vs transaction.reference in Paystack GET /refund/:id -> 502
+    mockState.orders[0].status = 'paid';
+    mockState.orders[0].paystack_transaction_id = '999001';
+    mockState.paystackRefundResponse = {
+      status: true,
+      data: {
+        id: 950001,
+        status: 'processed',
+        currency: 'NGN',
+        amount: 300000,
+        deducted_amount: 300000,
+        fully_deducted: true,
+        transaction_reference: ref,
+        transaction: { id: 999001, reference: 'JTH-other-conflicting-ref-1' },
+      },
+    };
+    const conflictApiPayload = Buffer.from(
+      JSON.stringify({ event: 'refund.processed', data: { id: 950001, transaction_reference: ref } }),
+      'utf8'
+    );
+    const conflictApiRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: conflictApiPayload,
+        headers: { 'paystack-signature': signPaystackModern(conflictApiPayload) },
+      }),
+      conflictApiRes
+    );
+    expect(conflictApiRes.statusCode).toBe(502);
+    expect(mockState.orders[0].status).toBe('paid');
+
+    // 3. Conflicting transaction_reference vs transaction.reference in webhook payload -> 400
+    const conflictWebhookPayload = Buffer.from(
+      JSON.stringify({
+        event: 'refund.processed',
+        data: {
+          id: 950002,
+          transaction_reference: ref,
+          transaction: { id: 999001, reference: 'JTH-other-conflicting-ref-2' },
+        },
+      }),
+      'utf8'
+    );
+    const conflictWebhookRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: conflictWebhookPayload,
+        headers: { 'paystack-signature': signPaystackModern(conflictWebhookPayload) },
+      }),
+      conflictWebhookRes
+    );
+    expect(conflictWebhookRes.statusCode).toBe(400);
+
+    // 4. Unexpected signature fields and duplicate timestamps -> 401
+    const nowSec = Math.floor(Date.now() / 1000);
+    const baseSig = signPaystackModern(conflictWebhookPayload, { timestamp: nowSec });
+    for (const badHeader of [
+      `${baseSig},v2=extra`,
+      `t=${nowSec},${baseSig}`,
+    ]) {
+      const sigRes = createMockRes();
+      await webhookHandler(
+        createMockReq({
+          rawBody: conflictWebhookPayload,
+          headers: { 'paystack-signature': badHeader },
+        }),
+        sigRes
+      );
+      expect(sigRes.statusCode).toBe(401);
+    }
+
+    // 5. Signed download token with non-integer exp or invalid email -> rejected (null)
+    const { verifySignedDownloadToken } = await import('../api/_lib/security');
+    const secret = process.env.DOWNLOAD_TOKEN_SECRET!;
+    for (const badClaims of [
+      { reference: ref, bookId: 'the-human-dimension', email: 'buyer@example.com', exp: nowSec + 60.5 },
+      { reference: ref, bookId: 'the-human-dimension', email: 'bad-email', exp: nowSec + 60 },
+      { reference: 'bad ref', bookId: 'the-human-dimension', email: 'buyer@example.com', exp: nowSec + 60 },
+    ]) {
+      const encoded = Buffer.from(JSON.stringify(badClaims), 'utf8').toString('base64url');
+      const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+      expect(verifySignedDownloadToken(`${encoded}.${sig}`)).toBeNull();
+    }
+
+    // 6. Production environment fails closed when Supabase credentials are missing (no static catalogue fallback)
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSupaUrl = process.env.SUPABASE_URL;
+    process.env.NODE_ENV = 'production';
+    process.env.SUPABASE_URL = '';
+    try {
+      await expect(getTrustedBook('the-human-dimension')).rejects.toThrow('BOOK_LOOKUP_UNAVAILABLE');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      process.env.SUPABASE_URL = prevSupaUrl;
+    }
+  });
+
+  it('32. Preserves pending order on unsettled verify, enforces atomic concurrent download limits & refund revocation, and verifies frontend contract', async () => {
+    // 1. Unsettled Paystack status ('ongoing') keeps order 'pending' so subsequent charge.success webhook can complete it
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+
+    mockState.paystackVerifyResponse.data.reference = ref;
+    mockState.paystackVerifyResponse.data.status = 'ongoing';
+    const pendingVerifyRes = createMockRes();
+    await verifyHandler(createMockReq({ body: { reference: ref } }), pendingVerifyRes);
+    expect(pendingVerifyRes.statusCode).toBe(402);
+    expect(pendingVerifyRes.body.status).toBe('pending');
+    expect(mockState.orders[0].status).toBe('pending');
+
+    mockState.paystackVerifyResponse.data.status = 'success';
+    const webhookPayload = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 960001, reference: ref } }),
+      'utf8'
+    );
+    const webhookRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: webhookPayload,
+        headers: { 'paystack-signature': signPaystackModern(webhookPayload) },
+      }),
+      webhookRes
+    );
+    expect(webhookRes.statusCode).toBe(200);
+    expect(mockState.orders[0].status).toBe('paid');
+
+    // 2. Concurrent download attempts at limit boundary (4/5 -> max 5): only one succeeds, count never exceeds 5
+    mockState.orders[0].download_count = 4;
+    mockState.signedUrlCalls = [];
+    const dlToken = createSignedDownloadToken({
+      reference: ref,
+      bookId: 'the-human-dimension',
+      email: 'buyer@example.com',
+    });
+    const dlA = createMockRes();
+    const dlB = createMockRes();
+    await Promise.all([
+      downloadHandler(createMockReq({ body: { token: dlToken } }), dlA),
+      downloadHandler(createMockReq({ body: { token: dlToken } }), dlB),
+    ]);
+    expect([dlA.statusCode, dlB.statusCode].sort()).toEqual([200, 403]);
+    expect(mockState.orders[0].download_count).toBe(5);
+    expect(mockState.signedUrlCalls.length).toBe(1);
+
+    // 3. Refunded order cannot download
+    mockState.orders[0].status = 'refunded';
+    mockState.orders[0].download_count = 1;
+    const refundedDlRes = createMockRes();
+    await downloadHandler(createMockReq({ body: { token: dlToken } }), refundedDlRes);
+    expect(refundedDlRes.statusCode).toBe(403);
+    expect(mockState.signedUrlCalls.length).toBe(1);
+
+    // 4. Frontend checkout client & modal contract checks
+    const clientTs = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/paystack.ts'), 'utf8');
+    const modalTsx = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/Modals/EbookModal.tsx'),
+      'utf8'
+    );
+    expect(clientTs).toContain('/api/checkout/initialize');
+    expect(clientTs).toContain('/api/checkout/verify');
+    expect(clientTs).toContain('/api/books/download');
+    expect(modalTsx).toContain('verifyServerPayment');
+  });
+
+  it('33. Rejects array/malformed modern signature headers without legacy fallback and records exact signature_version strings', async () => {
+    const initRes = createMockRes();
+    await initializeHandler(
+      createMockReq({ body: { bookId: 'the-human-dimension', email: 'buyer@example.com' } }),
+      initRes
+    );
+    const ref = initRes.body.reference;
+    mockState.paystackVerifyResponse.data.reference = ref;
+    mockState.paystackVerifyResponse.data.status = 'success';
+
+    const payloadA = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 970001, reference: ref } }),
+      'utf8'
+    );
+    const validLegacySig = signPaystack(payloadA);
+    const validModernSig = signPaystackModern(payloadA);
+
+    // 1. Array-valued Paystack-Signature + valid X-Paystack-Signature -> 401 (no fallback)
+    const arrayHeaderRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: payloadA,
+        headers: {
+          'paystack-signature': [validModernSig, validModernSig],
+          'x-paystack-signature': validLegacySig,
+        } as unknown as Record<string, string>,
+      }),
+      arrayHeaderRes
+    );
+    expect(arrayHeaderRes.statusCode).toBe(401);
+    expect(mockState.webhookEvents.has('charge.success:970001')).toBe(false);
+
+    // 2. Empty/malformed Paystack-Signature + valid X-Paystack-Signature -> 401 (no fallback)
+    const malformedModernRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: payloadA,
+        headers: {
+          'paystack-signature': '',
+          'x-paystack-signature': validLegacySig,
+        },
+      }),
+      malformedModernRes
+    );
+    expect(malformedModernRes.statusCode).toBe(401);
+    expect(mockState.webhookEvents.has('charge.success:970001')).toBe(false);
+
+    // 3. Both headers present with valid modern -> 200 and records paystack-signature:primary
+    const bothValidRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: payloadA,
+        headers: {
+          'paystack-signature': validModernSig,
+          'x-paystack-signature': validLegacySig,
+        },
+      }),
+      bothValidRes
+    );
+    expect(bothValidRes.statusCode).toBe(200);
+    expect(mockState.webhookEvents.get('charge.success:970001')?.signature_version).toBe(
+      'paystack-signature:primary'
+    );
+
+    // 4. Rotated modern secret -> records paystack-signature:rotated_1
+    const payloadB = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 970002, reference: ref } }),
+      'utf8'
+    );
+    const rotatedSig = signPaystackModern(payloadB, {
+      secret: process.env.PAYSTACK_WEBHOOK_SECRET_PREVIOUS!,
+    });
+    const rotatedRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: payloadB,
+        headers: { 'paystack-signature': rotatedSig },
+      }),
+      rotatedRes
+    );
+    expect(rotatedRes.statusCode).toBe(200);
+    expect(mockState.webhookEvents.get('charge.success:970002')?.signature_version).toBe(
+      'paystack-signature:rotated_1'
+    );
+
+    // 5. Legacy-only (no paystack-signature header) -> records x-paystack-signature:legacy
+    const payloadC = Buffer.from(
+      JSON.stringify({ event: 'charge.success', data: { id: 970003, reference: ref } }),
+      'utf8'
+    );
+    const legacyOnlyRes = createMockRes();
+    await webhookHandler(
+      createMockReq({
+        rawBody: payloadC,
+        headers: { 'x-paystack-signature': signPaystack(payloadC) },
+      }),
+      legacyOnlyRes
+    );
+    expect(legacyOnlyRes.statusCode).toBe(200);
+    expect(mockState.webhookEvents.get('charge.success:970003')?.signature_version).toBe(
+      'x-paystack-signature:legacy'
+    );
+  });
+});

@@ -1,7 +1,12 @@
-import React, { useState } from 'react';
-import { X, Check, BookOpen, ArrowRight, ShieldCheck, CreditCard, Loader2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Check, BookOpen, ArrowRight, ShieldCheck, CreditCard, Loader2, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { initializePaystackPayment } from '../../utils/paystack';
+import {
+  initializeServerCheckout,
+  openPaystackCheckout,
+  requestSignedDownloadUrl,
+  verifyServerPayment,
+} from '../../utils/paystack';
 
 export interface Ebook {
   id: string;
@@ -11,75 +16,108 @@ export interface Ebook {
   pages: number;
   readers: number | string;
   price: string;
-  amountInKobo?: number;
   coverImg: string;
   synopsis: string;
   keyTopics: string[];
-  paystackPaymentLink?: string;
-  paystackPublicKey?: string;
 }
 
 interface EbookModalProps {
   ebook: Ebook | null;
   isOpen: boolean;
+  initialReference?: string;
   onClose: () => void;
 }
 
 export const EbookModal: React.FC<EbookModalProps> = ({
   ebook,
   isOpen,
+  initialReference,
   onClose,
 }) => {
   const [email, setEmail] = useState('');
+  const [honeypot, setHoneypot] = useState('');
   const [isPaying, setIsPaying] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
   const [paymentSuccess, setPaymentSuccess] = useState(false);
+  const [emailSent, setEmailSent] = useState(false);
   const [paymentReference, setPaymentReference] = useState('');
+  const [downloadToken, setDownloadToken] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+
+  const verifyAndComplete = async (reference: string) => {
+    setIsVerifying(true);
+    setErrorMsg('');
+    try {
+      const result = await verifyServerPayment(reference);
+      setPaymentReference(result.reference);
+      setDownloadToken(result.downloadToken);
+      setEmailSent(Boolean(result.emailSent));
+      setPaymentSuccess(true);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not verify payment. Please contact support with your reference.');
+    } finally {
+      setIsPaying(false);
+      setIsVerifying(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen && initialReference && !paymentSuccess && !isVerifying) {
+      verifyAndComplete(initialReference);
+    }
+  }, [isOpen, initialReference]);
 
   if (!ebook) return null;
 
   const handlePaystackPayment = async () => {
     setErrorMsg('');
     if (!email.trim() || !email.includes('@')) {
-      setErrorMsg('Please enter your email address to receive the e-book.');
+      setErrorMsg('Please enter a valid email address to receive the e-book.');
       return;
     }
 
     setIsPaying(true);
 
     try {
-      const publicKey =
-        ebook.paystackPublicKey ||
-        (import.meta as any).env?.VITE_PAYSTACK_PUBLIC_KEY;
-      const paymentUrl =
-        (import.meta as any).env?.VITE_PAYSTACK_PAYMENT_URL ||
-        ebook.paystackPaymentLink;
+      // Only send bookId and email to the server; price & currency are resolved server-side
+      const init = await initializeServerCheckout({
+        bookId: ebook.id,
+        email: email.trim(),
+        website: honeypot,
+      });
 
-      // If a dedicated Paystack Payment Page URL is configured and no inline key:
-      if ((!publicKey || publicKey.includes('placeholder')) && paymentUrl && !paymentUrl.includes('placeholder')) {
-        const urlWithEmail = `${paymentUrl}${paymentUrl.includes('?') ? '&' : '?'}email=${encodeURIComponent(email)}`;
-        window.open(urlWithEmail, '_blank');
-        setIsPaying(false);
-        return;
-      }
-
-      await initializePaystackPayment({
-        email,
-        amountInKobo: ebook.amountInKobo || 500000,
-        bookTitle: ebook.title,
-        publicKey,
-        onSuccess: (ref) => {
-          setIsPaying(false);
-          setPaymentReference(ref);
-          setPaymentSuccess(true);
+      openPaystackCheckout({
+        accessCode: init.accessCode,
+        authorizationUrl: init.authorizationUrl,
+        onSuccess: (verifiedRef) => {
+          verifyAndComplete(verifiedRef || init.reference);
         },
-        onClose: () => {
+        onCancel: () => {
           setIsPaying(false);
+        },
+        onError: (msg) => {
+          setIsPaying(false);
+          setErrorMsg(msg);
         },
       });
     } catch (err: any) {
       setIsPaying(false);
       setErrorMsg(err.message || 'Payment initialization failed. Please try again.');
+    }
+  };
+
+  const handleSecureDownload = async () => {
+    if (!downloadToken) return;
+    setIsDownloading(true);
+    setErrorMsg('');
+    try {
+      const { downloadUrl } = await requestSignedDownloadUrl(downloadToken);
+      window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Unable to generate download link.');
+    } finally {
+      setIsDownloading(false);
     }
   };
 
@@ -107,8 +145,11 @@ export const EbookModal: React.FC<EbookModalProps> = ({
 
   const handleResetAndClose = () => {
     setPaymentSuccess(false);
+    setEmailSent(false);
     setPaymentReference('');
+    setDownloadToken('');
     setEmail('');
+    setHoneypot('');
     setErrorMsg('');
     onClose();
   };
@@ -150,36 +191,67 @@ export const EbookModal: React.FC<EbookModalProps> = ({
               </button>
             </div>
 
-            {/* Success State View */}
-            {paymentSuccess ? (
+            {/* Verifying Overlay State */}
+            {isVerifying ? (
+              <div className="py-12 text-center flex flex-col items-center">
+                <Loader2 className="w-10 h-10 text-[#0BA4DB] animate-spin mb-4" />
+                <h3 className="text-xl font-bold text-[#111827] mb-1">
+                  Verifying Payment...
+                </h3>
+                <p className="text-sm text-gray-500 max-w-sm">
+                  Confirming your transaction directly with Paystack. Please wait a moment.
+                </p>
+              </div>
+            ) : paymentSuccess ? (
+              /* Verified Success State View */
               <div className="py-8 text-center flex flex-col items-center">
                 <div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mb-4">
                   <Check className="w-7 h-7 stroke-[2.5]" />
                 </div>
                 <h3 className="text-2xl font-bold text-[#111827] mb-2">
-                  Payment Confirmed!
+                  Payment Verified!
                 </h3>
                 <p className="text-xs text-gray-400 font-mono mb-3">
                   Ref: {paymentReference}
                 </p>
                 <p className="text-sm text-gray-600 max-w-md mx-auto leading-relaxed mb-6">
-                  Thank you! Your payment of <strong>{ebook.price}</strong> for <strong>{ebook.title}</strong> was successful. Your copy has been dispatched to <strong>{email}</strong>.
+                  Thank you! Your payment of <strong>{ebook.price}</strong> for <strong>{ebook.title}</strong> has been verified.{' '}
+                  {emailSent
+                    ? `A copy has also been sent to ${email || 'your email'}.`
+                    : 'Click the button below to download your PDF copy directly.'}
                 </p>
 
-                <div className="flex flex-col sm:flex-row gap-3 w-full max-w-xs">
+                {errorMsg && (
+                  <p className="text-xs text-red-600 mb-4 font-medium">{errorMsg}</p>
+                )}
+
+                <div className="flex flex-col gap-3 w-full max-w-xs">
+                  {downloadToken && (
+                    <button
+                      type="button"
+                      disabled={isDownloading}
+                      onClick={handleSecureDownload}
+                      className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-full text-xs sm:text-sm font-semibold bg-[#70160D] text-white hover:bg-[#59120A] transition-all cursor-pointer disabled:opacity-70"
+                    >
+                      {isDownloading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Preparing Secure Link...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="w-4 h-4" />
+                          <span>Download E-Book (PDF)</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleResetAndClose}
-                    className="w-full inline-flex items-center justify-center px-6 py-3 rounded-full text-xs sm:text-sm font-semibold bg-[#70160D] text-white hover:bg-[#59120A] transition-all cursor-pointer"
-                  >
-                    <span>Done</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleGetViaWhatsApp}
                     className="w-full inline-flex items-center justify-center px-6 py-3 rounded-full text-xs sm:text-sm font-semibold bg-gray-100 text-gray-800 hover:bg-gray-200 transition-all cursor-pointer"
                   >
-                    <span>Chat on WhatsApp</span>
+                    <span>Done</span>
                   </button>
                 </div>
               </div>
@@ -237,6 +309,18 @@ export const EbookModal: React.FC<EbookModalProps> = ({
                     </ul>
                   </div>
 
+                  {/* Hidden Bot Honeypot */}
+                  <input
+                    type="text"
+                    name="website"
+                    value={honeypot}
+                    onChange={(e) => setHoneypot(e.target.value)}
+                    tabIndex={-1}
+                    autoComplete="off"
+                    aria-hidden="true"
+                    className="hidden"
+                  />
+
                   {/* Delivery Email Input */}
                   <div className="mb-3">
                     <label className="block text-xs font-semibold text-gray-700 mb-1.5">
@@ -265,7 +349,7 @@ export const EbookModal: React.FC<EbookModalProps> = ({
                       {isPaying ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Connecting Paystack...</span>
+                          <span>Initializing Secure Checkout...</span>
                         </>
                       ) : (
                         <>
@@ -289,7 +373,7 @@ export const EbookModal: React.FC<EbookModalProps> = ({
                   {/* Security Badge */}
                   <div className="flex items-center justify-center gap-1.5 text-[11px] text-gray-400 mt-3">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Secured by Paystack · Cards, USSD &amp; Bank Transfer accepted</span>
+                    <span>Secured by Paystack · Server-verified checkout</span>
                   </div>
                 </div>
 

@@ -8,8 +8,7 @@ export const ebooksData: Ebook[] = [
     author: 'Jethro Samson',
     pages: 184,
     readers: '140+',
-    price: '₦5,000',
-    amountInKobo: 500000,
+    price: '₦3,000',
     coverImg: '/assets/images/the-human-dimension.jpg',
     synopsis: 'A profound exploration into human psychology, internal sovereignty, and the hidden mechanics of influence and personal power. Crafted for thinkers, builders, and creators aiming to understand the human condition at its deepest roots.',
     keyTopics: [
@@ -18,6 +17,5 @@ export const ebooksData: Ebook[] = [
       'Navigating social dynamics, influence, and strategic composure',
       'Synthesizing timeless philosophy into modern, actionable human wisdom'
     ],
-    paystackPaymentLink: 'https://paystack.com/pay/the-human-dimension',
   }
 ];
