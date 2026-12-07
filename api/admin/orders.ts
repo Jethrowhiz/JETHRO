@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { requireAdminAuth } from '../_lib/adminAuth';
+import { requireAdminAuth } from '../_lib/adminAuth.js';
 import {
   getClientIp,
   handlePreflightAndMethod,
@@ -7,10 +7,10 @@ import {
   isValidReference,
   logSecurityEvent,
   parseJsonBody,
-} from '../_lib/security';
-import { getServiceSupabase, getTrustedBook, type OrderRecord } from '../_lib/supabase';
-import type { TrustedBook } from '../_lib/catalogue';
-import { fulfillPaidOrderIdempotently } from '../_lib/delivery';
+} from '../_lib/security.js';
+import { getServiceSupabase, getTrustedBook, type OrderRecord } from '../_lib/supabase.js';
+import type { TrustedBook } from '../_lib/catalogue.js';
+import { fulfillPaidOrderIdempotently } from '../_lib/delivery.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (!handlePreflightAndMethod(req, res, ['GET', 'POST'])) return;

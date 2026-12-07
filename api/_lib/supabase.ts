@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { getServerConfig, requireEnvValue } from './env';
-import { getTrustedBookFromStaticCatalogue, type TrustedBook } from './catalogue';
+import { getServerConfig, requireEnvValue } from './env.js';
+import { getTrustedBookFromStaticCatalogue, type TrustedBook } from './catalogue.js';
 
 if (typeof (globalThis as { window?: unknown }).window !== 'undefined') {
   throw new Error('Supabase service-role client must never be imported in the browser.');

@@ -1,7 +1,7 @@
-import { getServerConfig, requireEnvValue } from './env';
-import { createSignedBookUrl, getServiceSupabase, type OrderRecord } from './supabase';
-import { isValidEmail, logSecurityEvent } from './security';
-import type { TrustedBook } from './catalogue';
+import { getServerConfig, requireEnvValue } from './env.js';
+import { createSignedBookUrl, getServiceSupabase, type OrderRecord } from './supabase.js';
+import { isValidEmail, logSecurityEvent } from './security.js';
+import type { TrustedBook } from './catalogue.js';
 
 const MAX_EMAIL_ATTEMPTS = 5;
 const SENDING_LOCK_TIMEOUT_MS = 5 * 60 * 1000;

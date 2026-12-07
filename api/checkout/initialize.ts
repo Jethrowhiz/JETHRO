@@ -10,10 +10,10 @@ import {
   parseJsonBody,
   sanitizeText,
   verifyBotProtection,
-} from '../_lib/security';
-import { enforceRateLimit, getServiceSupabase, getTrustedBook } from '../_lib/supabase';
-import { getServerConfig } from '../_lib/env';
-import { initializePaystackTransaction } from '../_lib/paystack';
+} from '../_lib/security.js';
+import { enforceRateLimit, getServiceSupabase, getTrustedBook } from '../_lib/supabase.js';
+import { getServerConfig } from '../_lib/env.js';
+import { initializePaystackTransaction } from '../_lib/paystack.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (!handlePreflightAndMethod(req, res, ['POST'])) return;

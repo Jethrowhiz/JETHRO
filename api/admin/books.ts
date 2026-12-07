@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { requireAdminAuth } from '../_lib/adminAuth';
+import { requireAdminAuth } from '../_lib/adminAuth.js';
 import {
   getClientIp,
   handlePreflightAndMethod,
@@ -7,8 +7,8 @@ import {
   logSecurityEvent,
   parseJsonBody,
   sanitizeText,
-} from '../_lib/security';
-import { getServiceSupabase } from '../_lib/supabase';
+} from '../_lib/security.js';
+import { getServiceSupabase } from '../_lib/supabase.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (!handlePreflightAndMethod(req, res, ['GET', 'PATCH'])) return;

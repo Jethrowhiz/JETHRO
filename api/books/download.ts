@@ -7,15 +7,15 @@ import {
   normalizeEmail,
   parseJsonBody,
   verifySignedDownloadToken,
-} from '../_lib/security';
+} from '../_lib/security.js';
 import {
   createSignedBookUrl,
   enforceRateLimit,
   getServiceSupabase,
   getTrustedBook,
   type OrderRecord,
-} from '../_lib/supabase';
-import type { TrustedBook } from '../_lib/catalogue';
+} from '../_lib/supabase.js';
+import type { TrustedBook } from '../_lib/catalogue.js';
 
 const DEFAULT_MAX_DOWNLOADS_PER_ORDER = 5;
 

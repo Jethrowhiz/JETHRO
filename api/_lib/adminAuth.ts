@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getServerConfig } from './env';
-import { constantTimeEqual, getClientIp, hashIp, logSecurityEvent } from './security';
+import { getServerConfig } from './env.js';
+import { constantTimeEqual, getClientIp, hashIp, logSecurityEvent } from './security.js';
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 

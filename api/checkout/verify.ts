@@ -8,11 +8,11 @@ import {
   logSecurityEvent,
   normalizeEmail,
   parseJsonBody,
-} from '../_lib/security';
-import { enforceRateLimit, getServiceSupabase, getTrustedBook, type OrderRecord } from '../_lib/supabase';
-import type { TrustedBook } from '../_lib/catalogue';
-import { verifyPaystackTransaction } from '../_lib/paystack';
-import { fulfillPaidOrderIdempotently } from '../_lib/delivery';
+} from '../_lib/security.js';
+import { enforceRateLimit, getServiceSupabase, getTrustedBook, type OrderRecord } from '../_lib/supabase.js';
+import type { TrustedBook } from '../_lib/catalogue.js';
+import { verifyPaystackTransaction } from '../_lib/paystack.js';
+import { fulfillPaidOrderIdempotently } from '../_lib/delivery.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (!handlePreflightAndMethod(req, res, ['POST'])) return;

@@ -8,16 +8,16 @@ import {
   logSecurityEvent,
   normalizeEmail,
   readRawBody,
-} from '../_lib/security';
-import { getServiceSupabase, getTrustedBook, type OrderRecord } from '../_lib/supabase';
-import type { TrustedBook } from '../_lib/catalogue';
+} from '../_lib/security.js';
+import { getServiceSupabase, getTrustedBook, type OrderRecord } from '../_lib/supabase.js';
+import type { TrustedBook } from '../_lib/catalogue.js';
 import {
   verifyPaystackLegacySignature,
   verifyPaystackModernSignature,
   verifyPaystackRefund,
   verifyPaystackTransaction,
-} from '../_lib/paystack';
-import { fulfillPaidOrderIdempotently } from '../_lib/delivery';
+} from '../_lib/paystack.js';
+import { fulfillPaidOrderIdempotently } from '../_lib/delivery.js';
 
 // Disable Vercel's automatic JSON body parsing so we always verify the exact raw payload bytes
 export const config = {

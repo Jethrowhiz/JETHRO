@@ -3158,4 +3158,35 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
       'x-paystack-signature:legacy'
     );
   });
+
+  it('34. Enforces NodeNext ESM explicit .js relative imports across all Vercel API routes and helpers', () => {
+    const tsconfigApi = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'tsconfig.api.json'), 'utf8')
+    ) as { compilerOptions?: { module?: string; moduleResolution?: string } };
+    expect(tsconfigApi.compilerOptions?.module).toBe('NodeNext');
+    expect(tsconfigApi.compilerOptions?.moduleResolution).toBe('NodeNext');
+
+    const apiRoot = path.resolve(process.cwd(), 'api');
+    const apiFiles: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.isFile() && entry.name.endsWith('.ts')) apiFiles.push(full);
+      }
+    };
+    walk(apiRoot);
+    expect(apiFiles.length).toBe(13);
+
+    const relImportRegex = /\b(?:import|export)\b[\s\S]*?\bfrom\s+['"](\.\.?\/[^'"]+)['"]/g;
+    for (const file of apiFiles) {
+      const content = fs.readFileSync(file, 'utf8');
+      for (const match of content.matchAll(relImportRegex)) {
+        const spec = match[1];
+        expect(spec.endsWith('.js'), `${path.relative(process.cwd(), file)} imports "${spec}" without .js`).toBe(true);
+        const resolvedTs = path.resolve(path.dirname(file), spec.replace(/\.js$/, '.ts'));
+        expect(fs.existsSync(resolvedTs), `Missing target ${resolvedTs} for "${spec}"`).toBe(true);
+      }
+    }
+  });
 });

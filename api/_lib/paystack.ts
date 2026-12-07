@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { getServerConfig, requireEnvValue } from './env';
-import { constantTimeEqual, isValidEmail, isValidReference } from './security';
+import { getServerConfig, requireEnvValue } from './env.js';
+import { constantTimeEqual, isValidEmail, isValidReference } from './security.js';
 
 const PAYSTACK_REQUEST_TIMEOUT_MS = 10_000;
 const MAX_MODERN_SIGNATURE_HEADER_LENGTH = 4096;
