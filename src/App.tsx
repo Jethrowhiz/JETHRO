@@ -14,6 +14,7 @@ import { SuccessModal } from './components/Modals/SuccessModal';
 import { HireModal } from './components/Modals/HireModal';
 import { EbookModal, Ebook } from './components/Modals/EbookModal';
 import { ebooksData } from './data/ebooksData';
+import { extractCallbackReference } from './utils/paystack';
 import { Project } from './types';
 import { Info } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -31,9 +32,8 @@ export const App: React.FC = () => {
   const [ebookVerifyRef, setEbookVerifyRef] = useState<string | undefined>(undefined);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const ref = params.get('reference') || params.get('trxref');
-    if (ref && /^[A-Za-z0-9_-]{12,80}$/.test(ref) && ebooksData.length > 0) {
+    const ref = extractCallbackReference(window.location.search);
+    if (ref && ebooksData.length > 0) {
       setSelectedEbook(ebooksData[0]);
       setEbookVerifyRef(ref);
       setEbookModalOpen(true);

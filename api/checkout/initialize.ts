@@ -191,6 +191,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     res.status(200).json({
       reference: paystackInit.reference,
       authorizationUrl: paystackInit.authorizationUrl,
+      authorization_url: paystackInit.authorizationUrl,
       accessCode: paystackInit.accessCode,
       amountKobo: book.priceKobo,
       currency: book.currency,

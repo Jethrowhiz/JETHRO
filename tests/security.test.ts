@@ -384,6 +384,12 @@ import {
 } from '../api/_lib/security';
 import { fulfillPaidOrderIdempotently } from '../api/_lib/delivery';
 import { getTrustedBook } from '../api/_lib/supabase';
+import {
+  extractCallbackReference,
+  initializeServerCheckout,
+  isValidPaystackCheckoutUrl,
+  redirectToPaystackCheckout,
+} from '../src/utils/paystack';
 
 function createMockReq({
   method = 'POST',
@@ -3188,5 +3194,151 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
         expect(fs.existsSync(resolvedTs), `Missing target ${resolvedTs} for "${spec}"`).toBe(true);
       }
     }
+  });
+
+  it('35. Migrates checkout to Paystack hosted redirect URL and preserves server-side callback verification', async () => {
+    const exactHostedUrl = 'https://checkout.paystack.com/opay_live_auth_xyz123?channel=opay';
+    const prevFetch = globalThis.fetch;
+
+    globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const targetUrl = String(url);
+      if (targetUrl.includes('/transaction/initialize')) {
+        const reqBody = JSON.parse(String(init?.body || '{}'));
+        mockState.paystackInitPayloads.push(reqBody);
+        return new Response(
+          JSON.stringify({
+            status: true,
+            data: {
+              authorization_url: exactHostedUrl,
+              access_code: 'ac_opay_redirect_999',
+              reference: reqBody.reference,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return (prevFetch as any)(url, init);
+    }) as typeof fetch;
+
+    try {
+      // 1. Backend initialize returns Paystack's exact authorization_url alongside camelCase/metadata fields
+      const initReq = createMockReq({
+        body: { bookId: 'the-human-dimension', email: 'opay.buyer@example.com', name: 'Ada Lovelace' },
+      });
+      const initRes = createMockRes();
+      await initializeHandler(initReq, initRes);
+
+      expect(initRes.statusCode).toBe(200);
+      expect(initRes.body.authorization_url).toBe(exactHostedUrl);
+      expect(initRes.body.authorizationUrl).toBe(exactHostedUrl);
+      expect(initRes.body.accessCode).toBe('ac_opay_redirect_999');
+      expect(initRes.body.amountKobo).toBe(300000);
+      expect(initRes.body.currency).toBe('NGN');
+      expect(typeof initRes.body.reference).toBe('string');
+      expect(mockState.paystackInitPayloads[0].callback_url).toBe(
+        `https://jethro.dev/?reference=${encodeURIComponent(initRes.body.reference)}`
+      );
+
+      // 2. Frontend checkout client validates Paystack hosted URLs and preserves exact returned URL
+      expect(isValidPaystackCheckoutUrl(exactHostedUrl)).toBe(true);
+      expect(isValidPaystackCheckoutUrl('https://paystack.com/pay/book')).toBe(true);
+      expect(isValidPaystackCheckoutUrl('http://checkout.paystack.com/insecure')).toBe(false);
+      expect(isValidPaystackCheckoutUrl('https://user:pass@checkout.paystack.com/phish')).toBe(false);
+      expect(isValidPaystackCheckoutUrl('https://evil-paystack-clone.com/pay')).toBe(false);
+      expect(isValidPaystackCheckoutUrl('javascript:alert(1)')).toBe(false);
+
+      // Client initializeServerCheckout parses authorization_url without altering it
+      globalThis.fetch = vi.fn(async () =>
+        new Response(JSON.stringify(initRes.body), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      ) as typeof fetch;
+
+      const clientInit = await initializeServerCheckout({
+        bookId: 'the-human-dimension',
+        email: 'opay.buyer@example.com',
+        name: 'Ada Lovelace',
+      });
+      expect(clientInit.authorization_url).toBe(exactHostedUrl);
+      expect(clientInit.authorizationUrl).toBe(exactHostedUrl);
+
+      // Tampered non-Paystack authorization_url from an untrusted response is rejected
+      globalThis.fetch = vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            ...initRes.body,
+            authorization_url: 'https://evil.example.com/fake-paystack',
+            authorizationUrl: 'https://evil.example.com/fake-paystack',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      ) as typeof fetch;
+      await expect(
+        initializeServerCheckout({
+          bookId: 'the-human-dimension',
+          email: 'opay.buyer@example.com',
+        })
+      ).rejects.toThrow(/Invalid payment authorization URL/i);
+
+      // 3. Full-page navigation uses window.location.assign with Paystack's exact URL
+      const prevWindow = (globalThis as any).window;
+      const assignMock = vi.fn();
+      (globalThis as any).window = { location: { assign: assignMock } };
+      try {
+        redirectToPaystackCheckout(clientInit.authorization_url!);
+        expect(assignMock).toHaveBeenCalledTimes(1);
+        expect(assignMock).toHaveBeenCalledWith(exactHostedUrl);
+        expect(() => redirectToPaystackCheckout('https://evil.example.com/redirect')).toThrow(
+          /Invalid payment authorization URL/i
+        );
+      } finally {
+        if (prevWindow === undefined) {
+          delete (globalThis as any).window;
+        } else {
+          (globalThis as any).window = prevWindow;
+        }
+      }
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+
+    // 4. Callback query parsing extracts valid references (?reference= and ?trxref=) and rejects malformed inputs
+    const callbackRef = mockState.orders[0].reference as string;
+    expect(extractCallbackReference(`?reference=${encodeURIComponent(callbackRef)}&trxref=${encodeURIComponent(callbackRef)}`)).toBe(
+      callbackRef
+    );
+    expect(extractCallbackReference(`?trxref=${encodeURIComponent(callbackRef)}`)).toBe(callbackRef);
+    expect(extractCallbackReference('?reference=%3Cscript%3Ealert(1)%3C%2Fscript%3E')).toBeNull();
+    expect(extractCallbackReference('?reference=ab')).toBeNull();
+    expect(extractCallbackReference('')).toBeNull();
+
+    // 5. Server-side callback verification refuses downloads on unsettled return and grants token only on verified success
+    mockState.paystackVerifyResponse.data.reference = callbackRef;
+    mockState.paystackVerifyResponse.data.customer = { email: 'opay.buyer@example.com' };
+    mockState.paystackVerifyResponse.data.status = 'ongoing';
+    const unpaidVerifyRes = createMockRes();
+    await verifyHandler(createMockReq({ body: { reference: callbackRef } }), unpaidVerifyRes);
+    expect(unpaidVerifyRes.statusCode).toBe(402);
+    expect(unpaidVerifyRes.body.downloadToken).toBeUndefined();
+
+    mockState.paystackVerifyResponse.data.status = 'success';
+    const paidVerifyRes = createMockRes();
+    await verifyHandler(createMockReq({ body: { reference: callbackRef } }), paidVerifyRes);
+    expect(paidVerifyRes.statusCode).toBe(200);
+    expect(paidVerifyRes.body.verified).toBe(true);
+    expect(paidVerifyRes.body.reference).toBe(callbackRef);
+    expect(typeof paidVerifyRes.body.downloadToken).toBe('string');
+
+    // 6. Regression guard: no Paystack Inline iframe SDK script in index.html or PaystackPop in EbookModal
+    const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+    expect(indexHtml).not.toContain('js.paystack.co/v2/inline.js');
+    const modalSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/Modals/EbookModal.tsx'),
+      'utf8'
+    );
+    expect(modalSource).toContain('redirectToPaystackCheckout');
+    expect(modalSource).not.toContain('openPaystackCheckout');
+    expect(modalSource).not.toContain('PaystackPop');
   });
 });

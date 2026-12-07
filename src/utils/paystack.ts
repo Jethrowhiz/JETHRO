@@ -3,12 +3,44 @@
 
 const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
+const VALID_REFERENCE_REGEX = /^[A-Za-z0-9._-]{6,120}$/;
+
 export interface CheckoutInitializeResponse {
   reference: string;
   authorizationUrl: string;
+  authorization_url?: string;
   accessCode: string;
   amountKobo: number;
   currency: string;
+}
+
+export function isValidPaystackCheckoutUrl(urlStr: string): boolean {
+  if (typeof urlStr !== 'string' || !urlStr.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(urlStr.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return host === 'checkout.paystack.com' || host === 'paystack.com' || host.endsWith('.paystack.com');
+  } catch {
+    return false;
+  }
+}
+
+export function extractCallbackReference(search: string): string | null {
+  if (typeof search !== 'string' || !search.trim()) {
+    return null;
+  }
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  const rawRef = params.get('reference') || params.get('trxref');
+  if (!rawRef) {
+    return null;
+  }
+  const trimmed = rawRef.trim();
+  return VALID_REFERENCE_REGEX.test(trimmed) ? trimmed : null;
 }
 
 export interface CheckoutVerifyResponse {
@@ -29,14 +61,17 @@ export interface BookDownloadResponse {
 export async function initializeServerCheckout({
   bookId,
   email,
+  name,
   website,
   turnstileToken,
 }: {
   bookId: string;
   email: string;
+  name?: string;
   website?: string;
   turnstileToken?: string;
 }): Promise<CheckoutInitializeResponse> {
+  const trimmedName = typeof name === 'string' ? name.trim() : '';
   const response = await fetch(`${API_BASE}/api/checkout/initialize`, {
     method: 'POST',
     headers: {
@@ -45,6 +80,7 @@ export async function initializeServerCheckout({
     body: JSON.stringify({
       bookId,
       email,
+      ...(trimmedName ? { name: trimmedName } : {}),
       ...(website ? { website } : {}),
       ...(turnstileToken ? { turnstileToken } : {}),
     }),
@@ -55,7 +91,22 @@ export async function initializeServerCheckout({
     throw new Error(data.error || 'Could not initialize payment.');
   }
 
-  return data as CheckoutInitializeResponse;
+  const resolvedAuthUrl =
+    typeof data.authorization_url === 'string' && data.authorization_url.trim()
+      ? data.authorization_url.trim()
+      : typeof data.authorizationUrl === 'string' && data.authorizationUrl.trim()
+        ? data.authorizationUrl.trim()
+        : '';
+
+  if (!isValidPaystackCheckoutUrl(resolvedAuthUrl)) {
+    throw new Error('Invalid payment authorization URL returned by server.');
+  }
+
+  return {
+    ...(data as CheckoutInitializeResponse),
+    authorizationUrl: resolvedAuthUrl,
+    authorization_url: resolvedAuthUrl,
+  };
 }
 
 export async function verifyServerPayment(reference: string): Promise<CheckoutVerifyResponse> {
@@ -92,49 +143,11 @@ export async function requestSignedDownloadUrl(downloadToken: string): Promise<B
   return data as BookDownloadResponse;
 }
 
-declare global {
-  interface Window {
-    PaystackPop?: new () => {
-      resumeTransaction: (
-        accessCode: string,
-        callbacks?: {
-          onSuccess?: (transaction: { reference: string }) => void;
-          onCancel?: () => void;
-          onError?: (error: { message?: string }) => void;
-        }
-      ) => void;
-    };
+export function redirectToPaystackCheckout(authorizationUrl: string): void {
+  if (!isValidPaystackCheckoutUrl(authorizationUrl)) {
+    throw new Error('Invalid payment authorization URL.');
   }
-}
-
-export function openPaystackCheckout({
-  accessCode,
-  authorizationUrl,
-  onSuccess,
-  onCancel,
-  onError,
-}: {
-  accessCode: string;
-  authorizationUrl: string;
-  onSuccess: (reference: string) => void;
-  onCancel: () => void;
-  onError: (msg: string) => void;
-}): void {
-  // Prefer Paystack v2 resumeTransaction(accessCode) so no public key or price is used client-side
-  if (typeof window !== 'undefined' && typeof window.PaystackPop === 'function') {
-    try {
-      const popup = new window.PaystackPop();
-      popup.resumeTransaction(accessCode, {
-        onSuccess: (tx) => onSuccess(tx.reference),
-        onCancel,
-        onError: (err) => onError(err?.message || 'Payment could not be completed.'),
-      });
-      return;
-    } catch {
-      // Fallback to hosted authorization URL redirect below
-    }
-  }
-
-  // Fallback: redirect to Paystack's server-initialized authorization_url
-  window.location.href = authorizationUrl;
+  // Full-page redirect to the exact URL returned by Paystack (required for OPay / 3DS banks
+  // that block iframe embedding via X-Frame-Options or CSP frame-ancestors).
+  window.location.assign(authorizationUrl);
 }
