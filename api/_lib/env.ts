@@ -18,6 +18,8 @@ export interface ServerConfig {
   adminApiSecret: string;
   adminTotpSecret: string;
   turnstileSecretKey: string;
+  geminiApiKey: string;
+  geminiModel: string;
 }
 
 export function getServerConfig(): ServerConfig {
@@ -49,6 +51,8 @@ export function getServerConfig(): ServerConfig {
     adminApiSecret: (process.env.ADMIN_API_SECRET || '').trim(),
     adminTotpSecret: (process.env.ADMIN_TOTP_SECRET || '').trim(),
     turnstileSecretKey: (process.env.TURNSTILE_SECRET_KEY || '').trim(),
+    geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
+    geminiModel: (process.env.GEMINI_MODEL || '').trim(),
   };
 }
 

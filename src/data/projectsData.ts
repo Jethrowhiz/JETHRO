@@ -2,13 +2,13 @@ import { Project } from '../types';
 
 export const projectsData: Project[] = [
   {
-    id: 'whiz-ai',
-    title: 'Whiz AI',
-    subtitle: 'Personal AI Voice Assistant & Desktop Companion',
+    id: 'aela',
+    title: 'Aela',
+    subtitle: 'Personal AI Voice Assistant & Companion',
     category: 'app',
     categoryLabel: 'Voice AI Assistant',
     badge: 'Personal AI Assistant',
-    summary: 'An intelligent real-time personal voice assistant and desktop companion featuring low-latency speech synthesis, live audio waveform telemetry, and seamless voice session automation.',
+    summary: 'An intelligent real-time personal voice assistant and companion featuring low-latency speech synthesis, live audio waveform telemetry, and seamless voice session automation.',
     url: 'https://github.com/Jethrowhiz',
     metrics: [
       { label: 'Latency', value: '< 180ms Audio Stream' },
@@ -23,11 +23,11 @@ export const projectsData: Project[] = [
       'One-tap session activation and intuitive hands-free mic toggle controls',
       'Custom LLM tool calling for system navigation, personal queries, and tasks'
     ],
-    codeSnippet: `// Whiz AI real-time voice session orchestrator
-class WhizVoiceSession:
+    codeSnippet: `// Aela real-time voice session orchestrator
+class AelaVoiceSession:
     def __init__(self, sample_rate: int = 16000):
         self.stream = AudioStream(rate=sample_rate)
-        self.agent = WhizAIAgent(model="gemini-2.0-flash-realtime")
+        self.agent = AelaAgent(model="gemini-4-hydrogen")
 
     async def start_voice_loop(self):
         async with self.stream.listen() as mic:

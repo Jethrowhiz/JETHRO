@@ -1,6 +1,6 @@
 # Jethro Samson — React Portfolio
 
-A visually stunning, premium, fully responsive personal portfolio website for **Jethro Samson**, Software Developer specializing in **Frontend Development**, **Web Applications**, and **Web3 Development**.
+A visually stunning, premium, fully responsive personal portfolio website for **Jethro Samson**, Software Developer specializing in **Fullstack Development**, **Web Applications**, and **Web3 Development**.
 
 Built with **React.js**, **Vite**, **TypeScript**, **Tailwind CSS**, **Framer Motion**, and **Lucide React**.
 

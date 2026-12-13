@@ -13,6 +13,7 @@ import { ProjectModal } from './components/Modals/ProjectModal';
 import { SuccessModal } from './components/Modals/SuccessModal';
 import { HireModal } from './components/Modals/HireModal';
 import { EbookModal, Ebook } from './components/Modals/EbookModal';
+import { AelaChat } from './components/AelaChat';
 import { ebooksData } from './data/ebooksData';
 import { extractCallbackReference } from './utils/paystack';
 import { Project } from './types';
@@ -171,6 +172,9 @@ export const App: React.FC = () => {
           </motion.div>
         )}
       </AnimatePresence>
+      {/* Floating Aela AI Portfolio Assistant */}
+      <AelaChat onOpenHire={() => setHireModalOpen(true)} />
+
       {/* Vercel Analytics */}
       <Analytics />
     </div>
