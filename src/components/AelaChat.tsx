@@ -70,16 +70,30 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
   const [inputValue, setInputValue] = useState('');
   const [honeypot, setHoneypot] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [errorState, setErrorState] = useState<{
     message: string;
     canRetry: boolean;
     lastAttemptText?: string;
     isUnconfigured?: boolean;
+    isRateLimited?: boolean;
+    retryAfterSeconds?: number;
   } | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+
+  const isCoolingDown = cooldownSeconds > 0;
+
+  React.useEffect(() => {
+    if (!isCoolingDown) return;
+    const timer = window.setInterval(() => {
+      setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isCoolingDown]);
 
   const hasUserMessages = messages.some((m) => m.role === 'user');
   const userMessageCount = messages.filter((m) => m.role === 'user').length;
@@ -251,7 +265,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
 
   const submitPrompt = async (rawText: string, skipAppendUser = false) => {
     const trimmed = rawText.trim();
-    if (!trimmed || isSending) return;
+    if (!trimmed || isSending || inFlightRef.current || cooldownSeconds > 0) return;
 
     if (trimmed.length > MAX_AELA_MESSAGE_LENGTH) {
       setErrorState({
@@ -261,6 +275,8 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
       return;
     }
 
+    // Preserve previous turns before appending the current user message
+    // (on retry of an already-appended user turn, exclude the trailing user turn)
     setErrorState(null);
 
     const historySource = skipAppendUser ? messages.slice(0, -1) : messages;
@@ -281,6 +297,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
       }
     }
 
+    inFlightRef.current = true;
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -308,11 +325,23 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
 
       if (err instanceof AelaClientError) {
         const isUnconfigured = err.code === 'AI_NOT_CONFIGURED' || err.status === 503;
+        const isRateLimited =
+          err.status === 429 || err.code === 'RATE_LIMITED' || err.code === 'AI_RATE_LIMITED';
+        const waitSeconds = isRateLimited
+          ? typeof err.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0
+            ? Math.ceil(err.retryAfterSeconds)
+            : 30
+          : 0;
+        if (isRateLimited && waitSeconds > 0) {
+          setCooldownSeconds(waitSeconds);
+        }
         setErrorState({
           message: err.message,
           canRetry: !isUnconfigured && err.status !== 400 && err.status !== 403,
           lastAttemptText: trimmed,
           isUnconfigured,
+          isRateLimited,
+          retryAfterSeconds: waitSeconds > 0 ? waitSeconds : undefined,
         });
       } else {
         setErrorState({
@@ -324,8 +353,9 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
     } finally {
       if (activeAbortRef.current === controller) {
         activeAbortRef.current = null;
+        inFlightRef.current = false;
+        setIsSending(false);
       }
-      setIsSending(false);
     }
   };
 
@@ -344,7 +374,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
   const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (inputValue.trim() && !isSending) {
+      if (inputValue.trim() && !isSending && !inFlightRef.current && cooldownSeconds <= 0) {
         void submitPrompt(inputValue);
       }
     }
@@ -352,6 +382,8 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
 
   const handleResetChat = () => {
     activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    inFlightRef.current = false;
     setIsSending(false);
     setErrorState(null);
     setInputValue('');
@@ -363,12 +395,16 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
 
   const handleCloseChat = () => {
     activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    inFlightRef.current = false;
     setIsSending(false);
     setPanelMode('closed');
   };
 
   const handleRetryLast = () => {
-    if (!errorState?.lastAttemptText || isSending) return;
+    if (!errorState?.lastAttemptText || isSending || inFlightRef.current || cooldownSeconds > 0) {
+      return;
+    }
     // Remove duplicate trailing user message from history calculation cleanly before retrying
     const retryText = errorState.lastAttemptText;
     const prevMessages = messages;
@@ -543,8 +579,15 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
                   className="rounded-2xl bg-[#F5F5F7] border border-black/[0.08] p-3 text-[12.5px] text-[#374151] space-y-2"
                 >
                   <p className="leading-snug">{errorState.message}</p>
+                  {errorState.isRateLimited && (
+                    <p className="text-[11.5px] text-[#6B7280]">
+                      {cooldownSeconds > 0
+                        ? `Available again in ${cooldownSeconds}s.`
+                        : 'You can try sending your message again.'}
+                    </p>
+                  )}
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {errorState.canRetry && (
+                    {errorState.canRetry && cooldownSeconds <= 0 && (
                       <button
                         type="button"
                         onClick={handleRetryLast}
@@ -617,10 +660,16 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
 
                 <button
                   type="submit"
-                  disabled={!inputValue.trim() || isSending}
-                  aria-label={isSending ? 'Sending message' : 'Send message'}
+                  disabled={!inputValue.trim() || isSending || cooldownSeconds > 0}
+                  aria-label={
+                    isSending
+                      ? 'Sending message'
+                      : cooldownSeconds > 0
+                        ? `Wait ${cooldownSeconds}s to send`
+                        : 'Send message'
+                  }
                   className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 transition-all ${
-                    inputValue.trim() && !isSending
+                    inputValue.trim() && !isSending && cooldownSeconds <= 0
                       ? 'bg-[#0071E3] hover:bg-[#0062C4] text-white cursor-pointer shadow-sm'
                       : 'bg-[#E5E7EB] text-[#9CA3AF] cursor-not-allowed'
                   }`}

@@ -61,6 +61,8 @@ interface MockDbState {
   aelaRateLimitRpcCalls: Record<string, any>[];
   bookstoreRateLimitRpcCalls: Record<string, any>[];
   failAelaRateLimitRpc: boolean;
+  aelaRateLimitRpcErrorCode: string;
+  aelaRateLimitCustomRow: Record<string, any> | null;
 }
 
 const mockState: MockDbState = {
@@ -106,6 +108,8 @@ const mockState: MockDbState = {
   aelaRateLimitRpcCalls: [],
   bookstoreRateLimitRpcCalls: [],
   failAelaRateLimitRpc: false,
+  aelaRateLimitRpcErrorCode: '',
+  aelaRateLimitCustomRow: null,
 };
 
 function getTableRows(table: string): Record<string, any>[] {
@@ -233,7 +237,16 @@ vi.mock('@supabase/supabase-js', () => ({
       if (fnName === 'check_aela_rate_limit') {
         mockState.aelaRateLimitRpcCalls.push({ ...params });
         if (mockState.failAelaRateLimitRpc) {
-          return { data: null, error: { message: 'simulated aela rpc failure' } };
+          return {
+            data: null,
+            error: {
+              code: mockState.aelaRateLimitRpcErrorCode || 'RPC_ERROR',
+              message: 'simulated aela rpc failure',
+            },
+          };
+        }
+        if (mockState.aelaRateLimitCustomRow) {
+          return { data: [mockState.aelaRateLimitCustomRow], error: null };
         }
         const key = typeof params.p_key === 'string' ? params.p_key.trim() : '';
         if (!key || !key.startsWith('aela_') || key.length < 6 || key.length > 128) {
@@ -247,7 +260,16 @@ vi.mock('@supabase/supabase-js', () => ({
           params.p_max_requests,
           params.p_window_seconds
         );
-        return { data: [{ allowed: res.allowed, remaining: res.remaining }], error: null };
+        return {
+          data: [
+            {
+              allowed: res.allowed,
+              remaining: res.remaining,
+              reset_at: new Date(res.resetAt).toISOString(),
+            },
+          ],
+          error: null,
+        };
       }
       if (fnName === 'claim_webhook_event') {
         if (mockState.throwClaimWebhookRpc) {
@@ -463,7 +485,12 @@ import downloadHandler from '../api/books/download';
 import adminBooksHandler from '../api/admin/books';
 import adminOrdersHandler from '../api/admin/orders';
 import aelaChatHandler from '../api/aela-chat';
-import { AELA_PUBLIC_SYSTEM_PROMPT, enforceAelaRateLimit } from '../api/_lib/aela';
+import {
+  AELA_PUBLIC_SYSTEM_PROMPT,
+  clearAelaMemoryRateLimits,
+  enforceAelaRateLimit,
+  resolveAelaVisitorIdentity,
+} from '../api/_lib/aela';
 import { generateTotpCode } from '../api/_lib/adminAuth';
 import {
   checkMemoryRateLimit,
@@ -570,6 +597,7 @@ function signPaystackModern(
 describe('Bookstore & Paystack Security Hardening Suite', () => {
   beforeEach(() => {
     clearMemoryRateLimits();
+    clearAelaMemoryRateLimits();
     mockState.orders = [];
     mockState.webhookEvents.clear();
     mockState.signedUrlCalls = [];
@@ -596,6 +624,8 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
     mockState.aelaRateLimitRpcCalls = [];
     mockState.bookstoreRateLimitRpcCalls = [];
     mockState.failAelaRateLimitRpc = false;
+    mockState.aelaRateLimitRpcErrorCode = '';
+    mockState.aelaRateLimitCustomRow = null;
     mockState.geminiMockReply =
       'Hi! Jethro Samson builds web apps, AI integrations, and Web3 products. Visit [Projects](#projects) or use [Contact](#contact).';
     delete process.env.GEMINI_API_KEY;
@@ -1692,7 +1722,7 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
       p_stale_seconds: 300,
     });
     expect(badSigVer.error).toBeTruthy();
-    expect(badSigVer.error.code).toBe('22023');
+    expect(badSigVer.error?.code).toBe('22023');
 
     const validSigVer = await supabase.rpc('claim_webhook_event', {
       p_event_id: 'charge.success:valid-sig-ver-1',
@@ -3445,7 +3475,8 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
   });
 
   it('36. Secures Aela AI chat endpoint against prompt tampering, invalid payloads, missing config, provider failures, and abuse', async () => {
-    // 1. Missing GEMINI_API_KEY returns safe 503 without exposing secrets
+    // 1. Missing GEMINI_API_KEY returns safe 503 without exposing secrets or consuming Supabase rate quota
+    const rpcBeforeMissingKey = mockState.aelaRateLimitRpcCalls.length;
     const missingKeyRes = createMockRes();
     await aelaChatHandler(
       createMockReq({ body: { message: 'Who is Jethro Samson?' } }),
@@ -3453,6 +3484,7 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
     );
     expect(missingKeyRes.statusCode).toBe(503);
     expect(missingKeyRes.body.code).toBe('AI_NOT_CONFIGURED');
+    expect(mockState.aelaRateLimitRpcCalls.length).toBe(rpcBeforeMissingKey);
     expect(JSON.stringify(missingKeyRes.body)).not.toContain('GEMINI_API_KEY');
 
     process.env.GEMINI_API_KEY = 'AIza_mock_test_key_never_used_in_prod';
@@ -3605,9 +3637,9 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
     await aelaChatHandler(createMockReq({ ip: '198.51.100.15', body: { message: 'Hello Aela' } }), emptyReplyRes);
     expect(emptyReplyRes.statusCode).toBe(502);
 
-    // 7. Burst rate limiter blocks excessive rapid messages per IP
+    // 7. Burst rate limiter allows 15 requests/min and blocks the 16th with Retry-After metadata
     mockState.geminiErrorMode = 'none';
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < 15; i += 1) {
       const okBurst = createMockRes();
       await aelaChatHandler(createMockReq({ ip: '203.0.113.77', body: { message: 'Ping' } }), okBurst);
       expect(okBurst.statusCode).toBe(200);
@@ -3615,6 +3647,10 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
     const blockedBurst = createMockRes();
     await aelaChatHandler(createMockReq({ ip: '203.0.113.77', body: { message: 'Too many' } }), blockedBurst);
     expect(blockedBurst.statusCode).toBe(429);
+    expect(blockedBurst.body.code).toBe('RATE_LIMITED');
+    expect(Number(blockedBurst.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+    expect(Number(blockedBurst.body.retryAfterSeconds)).toBeGreaterThanOrEqual(1);
+    expect(typeof blockedBurst.body.error).toBe('string');
   });
 
   it('37. Validates Aela frontend client sanitization, vercel.json CSP preservation, and strict desktop isolation boundaries', async () => {
@@ -3713,7 +3749,8 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
     // 2. Non-Aela rate keys are rejected locally before calling Supabase RPC
     const beforeInvalid = mockState.aelaRateLimitRpcCalls.length;
     const rejectedCheckoutKey = await enforceAelaRateLimit('checkout_init:abc123', 10, 60);
-    expect(rejectedCheckoutKey).toEqual({ allowed: false, remaining: 0 });
+    expect(rejectedCheckoutKey).toMatchObject({ allowed: false, remaining: 0 });
+    expect(typeof rejectedCheckoutKey.resetAt).toBe('number');
     expect(mockState.aelaRateLimitRpcCalls.length).toBe(beforeInvalid);
 
     // 3. Dedicated check_aela_rate_limit RPC enforces sustained window limit cleanly and fails closed on RPC error
@@ -3722,11 +3759,39 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
       expect(ok.allowed).toBe(true);
     }
     const blocked = await enforceAelaRateLimit('aela_custom:window1', 3, 300);
-    expect(blocked).toEqual({ allowed: false, remaining: 0 });
+    expect(blocked).toMatchObject({ allowed: false, remaining: 0 });
+    expect(blocked.resetAt).toBeGreaterThan(Date.now() - 1000);
 
     mockState.failAelaRateLimitRpc = true;
     const failClosed = await enforceAelaRateLimit('aela_custom:window2', 5, 300);
-    expect(failClosed).toEqual({ allowed: false, remaining: 0 });
+    expect(failClosed).toMatchObject({ allowed: false, remaining: 0, unavailable: true });
+
+    // A brand-new visitor's first message succeeds via graceful in-memory fallback even when Supabase RPC fails
+    const rpcFallbackRes = createMockRes();
+    await aelaChatHandler(
+      createMockReq({ ip: '198.51.100.89', body: { message: 'Hello Aela' } }),
+      rpcFallbackRes
+    );
+    expect(rpcFallbackRes.statusCode).toBe(200);
+    expect(typeof rpcFallbackRes.body.reply).toBe('string');
+
+    // Burst/sustained anti-abuse limits remain enforced in memory even when Supabase RPC is unavailable
+    for (let i = 1; i < 15; i += 1) {
+      const okBurstDuringRpcFail = createMockRes();
+      await aelaChatHandler(
+        createMockReq({ ip: '198.51.100.89', body: { message: `Burst ${i}` } }),
+        okBurstDuringRpcFail
+      );
+      expect(okBurstDuringRpcFail.statusCode).toBe(200);
+    }
+    const blockedDuringRpcFail = createMockRes();
+    await aelaChatHandler(
+      createMockReq({ ip: '198.51.100.89', body: { message: 'Burst 16 during outage' } }),
+      blockedDuringRpcFail
+    );
+    expect(blockedDuringRpcFail.statusCode).toBe(429);
+    expect(blockedDuringRpcFail.body.code).toBe('RATE_LIMITED');
+    mockState.failAelaRateLimitRpc = false;
 
     // 4. Verify api/aela-chat.ts uses enforceAelaRateLimit rather than bookstore enforceRateLimit
     const aelaRouteSrc = fs.readFileSync(path.resolve(process.cwd(), 'api/aela-chat.ts'), 'utf8');
@@ -3772,6 +3837,384 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
       'storage.objects',
     ]) {
       expect(migration005).not.toContain(protectedObj);
+    }
+  });
+
+  it('39. Enforces Aela 15/min burst, 60/5min sustained, automatic window resets, and non-Supabase fallback cleanly', async () => {
+    process.env.GEMINI_API_KEY = 'AIza_mock_test_key_never_used_in_prod';
+    const baseNow = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(baseNow);
+
+    try {
+      // 1. Burst window (15/min) allows consecutive conversation turns and resets automatically after 60s
+      const burstIp = '203.0.113.91';
+      for (let i = 0; i < 15; i += 1) {
+        const res = createMockRes();
+        await aelaChatHandler(
+          createMockReq({ ip: burstIp, body: { message: `Question ${i + 1}` } }),
+          res
+        );
+        expect(res.statusCode).toBe(200);
+      }
+
+      const overBurstRes = createMockRes();
+      await aelaChatHandler(
+        createMockReq({ ip: burstIp, body: { message: 'Burst limit check' } }),
+        overBurstRes
+      );
+      expect(overBurstRes.statusCode).toBe(429);
+      expect(overBurstRes.body.code).toBe('RATE_LIMITED');
+      expect(Number(overBurstRes.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+      expect(Number(overBurstRes.body.retryAfterSeconds)).toBeGreaterThanOrEqual(1);
+
+      vi.advanceTimersByTime(61_000);
+
+      for (let turn = 0; turn < 5; turn += 1) {
+        const recoveredRes = createMockRes();
+        await aelaChatHandler(
+          createMockReq({
+            ip: burstIp,
+            body: {
+              message: `Follow-up ${turn + 1}`,
+              history: [{ role: 'user', content: 'Previous question' }],
+            },
+          }),
+          recoveredRes
+        );
+        expect(recoveredRes.statusCode).toBe(200);
+      }
+
+      // 2. Sustained window (60 / 5min) allows 4 x 15-request minute windows, blocks the 61st within 300s even after burst resets, and resets after 300s
+      const sustainedIp = '203.0.113.92';
+      for (let windowIdx = 0; windowIdx < 4; windowIdx += 1) {
+        for (let i = 0; i < 15; i += 1) {
+          const okRes = createMockRes();
+          await aelaChatHandler(
+            createMockReq({ ip: sustainedIp, body: { message: `Sustained w${windowIdx}-${i}` } }),
+            okRes
+          );
+          expect(okRes.statusCode).toBe(200);
+        }
+        vi.advanceTimersByTime(61_000);
+      }
+
+      // At t = 244s, the 60s burst window has reset (0/15), while the 300s sustained window is at 60/60
+      const overSustainedRes = createMockRes();
+      await aelaChatHandler(
+        createMockReq({ ip: sustainedIp, body: { message: '61st message in 5 minutes' } }),
+        overSustainedRes
+      );
+      expect(overSustainedRes.statusCode).toBe(429);
+      expect(overSustainedRes.body.code).toBe('RATE_LIMITED');
+      expect(Number(overSustainedRes.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+      expect(Number(overSustainedRes.body.retryAfterSeconds)).toBeGreaterThanOrEqual(1);
+
+      // Advance past total 300s sustained window (244s elapsed + 60s = 304s)
+      vi.advanceTimersByTime(60_000);
+
+      const postResetRes = createMockRes();
+      await aelaChatHandler(
+        createMockReq({ ip: sustainedIp, body: { message: 'Fresh message after 5m reset' } }),
+        postResetRes
+      );
+      expect(postResetRes.statusCode).toBe(200);
+
+      // 3. In-memory fallback still enforces both 15/min and 60/5min when Supabase env vars are absent
+      const origUrl = process.env.SUPABASE_URL;
+      const origRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      delete process.env.SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      try {
+        const fallbackIp = '203.0.113.93';
+        const rpcCountBeforeFallback = mockState.aelaRateLimitRpcCalls.length;
+        for (let windowIdx = 0; windowIdx < 4; windowIdx += 1) {
+          for (let i = 0; i < 15; i += 1) {
+            const okRes = createMockRes();
+            await aelaChatHandler(
+              createMockReq({ ip: fallbackIp, body: { message: `Fallback w${windowIdx}-${i}` } }),
+              okRes
+            );
+            expect(okRes.statusCode).toBe(200);
+          }
+          vi.advanceTimersByTime(61_000);
+        }
+        expect(mockState.aelaRateLimitRpcCalls.length).toBe(rpcCountBeforeFallback);
+
+        const fallbackBlockedRes = createMockRes();
+        await aelaChatHandler(
+          createMockReq({ ip: fallbackIp, body: { message: 'Fallback 61st request' } }),
+          fallbackBlockedRes
+        );
+        expect(fallbackBlockedRes.statusCode).toBe(429);
+        expect(fallbackBlockedRes.body.code).toBe('RATE_LIMITED');
+        expect(Number(fallbackBlockedRes.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+      } finally {
+        if (origUrl !== undefined) process.env.SUPABASE_URL = origUrl;
+        if (origRoleKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = origRoleKey;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('40. Isolates distinct visitor buckets, normalizes edge IPs safely, and handles missing or untrusted IP headers without false lockouts', async () => {
+    process.env.GEMINI_API_KEY = 'AIza_mock_test_key_never_used_in_prod';
+
+    // 1. Visitor A exhausts their burst limit; completely independent brand-new Visitor B succeeds on message #1
+    const visitorA = '198.51.100.101';
+    const visitorB = '198.51.100.102';
+
+    for (let i = 0; i < 15; i += 1) {
+      const okA = createMockRes();
+      await aelaChatHandler(
+        createMockReq({ ip: visitorA, body: { message: `Visitor A msg ${i + 1}` } }),
+        okA
+      );
+      expect(okA.statusCode).toBe(200);
+    }
+    const blockedA = createMockRes();
+    await aelaChatHandler(
+      createMockReq({ ip: visitorA, body: { message: 'Visitor A msg 16' } }),
+      blockedA
+    );
+    expect(blockedA.statusCode).toBe(429);
+    expect(blockedA.body.code).toBe('RATE_LIMITED');
+
+    const firstVisitorBRes = createMockRes();
+    await aelaChatHandler(
+      createMockReq({ ip: visitorB, body: { message: 'Hi Aela, I am a brand new visitor!' } }),
+      firstVisitorBRes
+    );
+    expect(firstVisitorBRes.statusCode).toBe(200);
+    expect(typeof firstVisitorBRes.body.reply).toBe('string');
+
+    // Confirm distinct Supabase rate-limit buckets were used for Visitor A and Visitor B
+    const distinctKeys = new Set(mockState.aelaRateLimitRpcCalls.map((c) => c.p_key));
+    expect(distinctKeys.size).toBeGreaterThanOrEqual(2);
+
+    // 2. IP normalization, Vercel header priority over spoofed X-Forwarded-For, and invalid token filtering
+    const mappedV6Identity = resolveAelaVisitorIdentity({
+      headers: { 'x-forwarded-for': '::ffff:203.0.113.55' },
+      socket: {},
+    } as unknown as VercelRequest);
+    const portV4Identity = resolveAelaVisitorIdentity({
+      headers: { 'x-forwarded-for': '203.0.113.55:54321' },
+      socket: {},
+    } as unknown as VercelRequest);
+    expect(mappedV6Identity.hasVerifiedIp).toBe(true);
+    expect(mappedV6Identity.normalizedIp).toBe('203.0.113.55');
+    expect(mappedV6Identity.visitorHash).toBe(portV4Identity.visitorHash);
+
+    const edgeWinsOverSpoof = resolveAelaVisitorIdentity({
+      headers: {
+        'x-vercel-forwarded-for': '198.51.100.200',
+        'x-forwarded-for': '1.2.3.4, 5.6.7.8',
+      },
+      socket: {},
+    } as unknown as VercelRequest);
+    expect(edgeWinsOverSpoof.ipSource).toBe('vercel_header');
+    expect(edgeWinsOverSpoof.normalizedIp).toBe('198.51.100.200');
+
+    const skipsUnknownHeaderTokens = resolveAelaVisitorIdentity({
+      headers: {
+        'x-forwarded-for': 'unknown, not-an-ip, 10.0.0.1, 198.51.100.201',
+      },
+      socket: {},
+    } as unknown as VercelRequest);
+    expect(skipsUnknownHeaderTokens.ipSource).toBe('forwarded_for');
+    expect(skipsUnknownHeaderTokens.normalizedIp).toBe('198.51.100.201');
+
+    // 3. Missing or unspecified/untrusted IP ('0.0.0.0', 'unknown', empty headers) is handled safely:
+    // neither bypassing rate limits nor colliding into one global bucket blocking unrelated visitors
+    const unverifiedReq = (ua: string, ipHeader?: string): VercelRequest =>
+      ({
+        method: 'POST',
+        headers: {
+          origin: 'https://jethro.dev',
+          'content-type': 'application/json',
+          'user-agent': ua,
+          ...(ipHeader ? { 'x-forwarded-for': ipHeader } : {}),
+        },
+        body: { message: 'Hello from privacy/proxy environment' },
+        socket: {},
+      }) as unknown as VercelRequest;
+
+    const missingIdentityA = resolveAelaVisitorIdentity(unverifiedReq('Browser-A/1.0'));
+    const unspecifiedIdentityB = resolveAelaVisitorIdentity(unverifiedReq('Browser-B/1.0', '0.0.0.0'));
+    const unknownIdentityC = resolveAelaVisitorIdentity(unverifiedReq('Browser-C/1.0', 'unknown'));
+    expect(missingIdentityA.hasVerifiedIp).toBe(false);
+    expect(unspecifiedIdentityB.hasVerifiedIp).toBe(false);
+    expect(unknownIdentityC.hasVerifiedIp).toBe(false);
+    expect(missingIdentityA.visitorHash).toMatch(/^anon_[0-9a-f]{20}$/);
+    expect(new Set([missingIdentityA.visitorHash, unspecifiedIdentityB.visitorHash, unknownIdentityC.visitorHash]).size).toBe(3);
+
+    // Exhaust caller with missing IP -> still blocked at 16th request (no unlimited bypass)
+    for (let i = 0; i < 15; i += 1) {
+      const okMissing = createMockRes();
+      await aelaChatHandler(unverifiedReq('Spammer-No-IP/1.0'), okMissing);
+      expect(okMissing.statusCode).toBe(200);
+    }
+    const blockedMissing = createMockRes();
+    await aelaChatHandler(unverifiedReq('Spammer-No-IP/1.0'), blockedMissing);
+    expect(blockedMissing.statusCode).toBe(429);
+    expect(blockedMissing.body.code).toBe('RATE_LIMITED');
+
+    // Another unrelated visitor without IP (or with a real IP) still gets their first message through
+    const cleanUnverifiedVisitor = createMockRes();
+    await aelaChatHandler(unverifiedReq('Safari/17.0 Fresh-Visitor', 'unknown'), cleanUnverifiedVisitor);
+    expect(cleanUnverifiedVisitor.statusCode).toBe(200);
+
+    const cleanRealVisitor = createMockRes();
+    await aelaChatHandler(
+      createMockReq({ ip: '198.51.100.205', body: { message: 'First question' } }),
+      cleanRealVisitor
+    );
+    expect(cleanRealVisitor.statusCode).toBe(200);
+
+    // 4. Unrelated upstream AI errors never impersonate rate-limit responses
+    mockState.geminiErrorMode = 'error';
+    const providerErrRes = createMockRes();
+    await aelaChatHandler(
+      createMockReq({ ip: '198.51.100.206', body: { message: 'Hello Aela' } }),
+      providerErrRes
+    );
+    expect(providerErrRes.statusCode).toBe(502);
+    expect(providerErrRes.body.code).toBe('AI_PROVIDER_ERROR');
+    expect(providerErrRes.body.retryAfterSeconds).toBeUndefined();
+  });
+
+  it('41. Reproduces exact live Vercel PGRST202 RPC outage failure, emits safe diagnostic logs without raw IPs/secrets, and handles RPC edge rows', async () => {
+    process.env.GEMINI_API_KEY = 'AIza_mock_test_key_never_used_in_prod';
+
+    const capturedLogs: Array<Record<string, any>> = [];
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation((...args: any[]) => {
+      if (args[0] === '[SECURITY]' && typeof args[1] === 'string') {
+        capturedLogs.push(JSON.parse(args[1]));
+      }
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation((...args: any[]) => {
+      if (args[0] === '[SECURITY]' && typeof args[1] === 'string') {
+        capturedLogs.push(JSON.parse(args[1]));
+      }
+    });
+
+    try {
+      // 1. Reproduce exact live production scenario: SUPABASE_* configured, check_aela_rate_limit missing (PGRST202),
+      //    brand-new Vercel visitor arrives with edge proxy headers for their very first message.
+      mockState.failAelaRateLimitRpc = true;
+      mockState.aelaRateLimitRpcErrorCode = 'PGRST202';
+
+      const freshVisitorIp = '198.51.100.250';
+      const firstReq = {
+        method: 'POST',
+        headers: {
+          origin: 'https://jethro.dev',
+          'content-type': 'application/json',
+          'x-vercel-forwarded-for': freshVisitorIp,
+          'x-real-ip': freshVisitorIp,
+          'x-forwarded-for': freshVisitorIp,
+        },
+        body: { message: 'Hello' },
+        socket: {},
+      } as unknown as VercelRequest;
+
+      const firstRes = createMockRes();
+      await aelaChatHandler(firstReq, firstRes);
+
+      // Fresh visitor must receive 200 (never 429) on first message
+      expect(firstRes.statusCode).toBe(200);
+      expect(typeof firstRes.body.reply).toBe('string');
+
+      const fallbackLog = capturedLogs.find((e) => e.eventType === 'aela_rate_limit_rpc_fallback');
+      expect(fallbackLog).toBeDefined();
+      expect(fallbackLog?.details).toMatchObject({
+        limiter: 'aela_supabase_sustained',
+        fallbackLimiter: 'aela_memory_sustained_fallback',
+        ipSource: 'vercel_header',
+        reason: 'PGRST202',
+      });
+
+      const decisionLog = capturedLogs.find((e) => e.eventType === 'aela_rate_limit_check');
+      expect(decisionLog).toBeDefined();
+      expect(decisionLog?.ipHash).toMatch(/^[0-9a-f]{24}$/);
+      expect(decisionLog?.details).toMatchObject({
+        limiter: 'aela_memory_sustained_fallback',
+        ipSource: 'vercel_header',
+        count: 1,
+        limit: 60,
+        remaining: 59,
+        allowed: true,
+      });
+      expect(typeof decisionLog?.details?.resetAt).toBe('string');
+
+      // 2. Supabase RPC row with numeric-string remaining & slight clock-skew reset timestamp
+      mockState.failAelaRateLimitRpc = false;
+      mockState.aelaRateLimitRpcErrorCode = '';
+      mockState.aelaRateLimitCustomRow = {
+        allowed: true,
+        remaining: '59',
+        reset_at: new Date(Date.now() + 295_000).toISOString(),
+      };
+      const parsedRpc = await enforceAelaRateLimit('aela_chat:custom0123456789abcdef', 60, 300);
+      expect(parsedRpc.allowed).toBe(true);
+      expect(parsedRpc.count).toBe(1);
+      expect(parsedRpc.remaining).toBe(59);
+      expect(parsedRpc.limit).toBe(60);
+
+      // Blocked DB row with slightly past reset_at clamps Retry-After cleanly to 1s and logs explicit limiter metadata
+      mockState.aelaRateLimitCustomRow = {
+        allowed: false,
+        remaining: 0,
+        reset_at: new Date(Date.now() - 1000).toISOString(),
+      };
+      const dbBlockedRes = createMockRes();
+      await aelaChatHandler(
+        createMockReq({ ip: '198.51.100.251', body: { message: 'Testing DB limit metadata' } }),
+        dbBlockedRes
+      );
+      expect(dbBlockedRes.statusCode).toBe(429);
+      expect(dbBlockedRes.body.code).toBe('RATE_LIMITED');
+      expect(dbBlockedRes.headers['retry-after']).toBe('1');
+      const dbBlockedLog = capturedLogs.find((e) => e.eventType === 'aela_rate_limited');
+      expect(dbBlockedLog?.details).toMatchObject({
+        limiter: 'aela_supabase_sustained',
+        count: 61,
+        limit: 60,
+        remaining: 0,
+        retryAfterSeconds: 1,
+      });
+      mockState.aelaRateLimitCustomRow = null;
+
+      // 3. Upstream Gemini 429 logs limiter='aela_gemini_upstream' cleanly distinct from visitor limiters
+      mockState.geminiErrorMode = 'rate_limit';
+      const upstreamRes = createMockRes();
+      await aelaChatHandler(
+        createMockReq({ ip: '198.51.100.252', body: { message: 'Upstream 429 check' } }),
+        upstreamRes
+      );
+      expect(upstreamRes.statusCode).toBe(429);
+      expect(upstreamRes.body.code).toBe('AI_RATE_LIMITED');
+      const upstreamLog = capturedLogs.find((e) => e.eventType === 'aela_ai_rate_limited');
+      expect(upstreamLog?.details).toMatchObject({
+        limiter: 'aela_gemini_upstream',
+        retryAfterSeconds: 30,
+      });
+
+      // Security guarantee: diagnostic logs never expose raw visitor IPs or secrets
+      const serializedLogs = JSON.stringify(capturedLogs);
+      expect(serializedLogs).not.toContain('198.51.100.250');
+      expect(serializedLogs).not.toContain('198.51.100.251');
+      expect(serializedLogs).not.toContain('198.51.100.252');
+      expect(serializedLogs).not.toContain('AIza_mock_test_key');
+      expect(serializedLogs).not.toContain('sb_service_role_mock_key');
+    } finally {
+      infoSpy.mockRestore();
+      errorSpy.mockRestore();
+      mockState.failAelaRateLimitRpc = false;
+      mockState.aelaRateLimitRpcErrorCode = '';
+      mockState.aelaRateLimitCustomRow = null;
+      mockState.geminiErrorMode = 'none';
     }
   });
 });

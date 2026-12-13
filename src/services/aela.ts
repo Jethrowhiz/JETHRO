@@ -26,12 +26,14 @@ export interface AelaChatResponse {
 export class AelaClientError extends Error {
   readonly status?: number;
   readonly code?: string;
+  readonly retryAfterSeconds?: number;
 
-  constructor(message: string, status?: number, code?: string) {
+  constructor(message: string, status?: number, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = 'AelaClientError';
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -151,15 +153,29 @@ export async function sendAelaMessage({
     actions?: unknown;
     error?: unknown;
     code?: unknown;
+    retryAfterSeconds?: unknown;
   };
 
   if (!response.ok || typeof data.reply !== 'string' || !data.reply.trim()) {
     const errorMsg =
       typeof data.error === 'string' && data.error.trim()
         ? data.error.trim()
-        : 'Aela could not respond right now. Please try again.';
+        : response.status === 429
+          ? "You've sent quite a few messages right now. Please pause briefly before sending another."
+          : 'Aela could not respond right now. Please try again.';
     const errorCode = typeof data.code === 'string' ? data.code : undefined;
-    throw new AelaClientError(errorMsg, response.status, errorCode);
+
+    let retryAfterSeconds: number | undefined;
+    if (typeof data.retryAfterSeconds === 'number' && Number.isFinite(data.retryAfterSeconds)) {
+      retryAfterSeconds = Math.max(1, Math.ceil(data.retryAfterSeconds));
+    } else {
+      const headerVal = response.headers.get('Retry-After');
+      if (headerVal && /^\d+$/.test(headerVal.trim())) {
+        retryAfterSeconds = Math.max(1, Number(headerVal.trim()));
+      }
+    }
+
+    throw new AelaClientError(errorMsg, response.status, errorCode, retryAfterSeconds);
   }
 
   return {

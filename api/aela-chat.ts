@@ -1,53 +1,160 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import {
   AelaProviderError,
+  type AelaRateLimitResult,
+  checkAelaMemoryRateLimit,
   enforceAelaRateLimit,
   generateAelaReply,
+  resolveAelaVisitorIdentity,
   validateAelaChatRequest,
 } from './_lib/aela.js';
-import { getServerConfig } from './_lib/env.js';
+import { getServerConfig, type ServerConfig } from './_lib/env.js';
 import {
-  checkMemoryRateLimit,
-  getClientIp,
   handlePreflightAndMethod,
-  hashIp,
   logSecurityEvent,
   parseJsonBody,
 } from './_lib/security.js';
 
-const BURST_MAX_REQUESTS = 12;
+const BURST_MAX_REQUESTS = 15;
 const BURST_WINDOW_SECONDS = 60;
-const SUSTAINED_MAX_REQUESTS = 30;
+const SUSTAINED_MAX_REQUESTS = 60;
 const SUSTAINED_WINDOW_SECONDS = 300;
+const UNVERIFIED_POOL_BURST_MAX = 90;
+const UNVERIFIED_POOL_SUSTAINED_MAX = 300;
+
+function getRetryAfterSeconds(resetAt: number, maxWindowSeconds: number): number {
+  const diffSeconds = Math.ceil((resetAt - Date.now()) / 1000);
+  if (!Number.isFinite(diffSeconds) || diffSeconds < 1) {
+    return 1;
+  }
+  return Math.min(maxWindowSeconds, diffSeconds);
+}
+
+function formatWaitDuration(seconds: number): string {
+  if (seconds <= 5) return 'a few seconds';
+  if (seconds < 60) return `about ${seconds} seconds`;
+  const minutes = Math.ceil(seconds / 60);
+  return minutes === 1 ? 'about 1 minute' : `about ${minutes} minutes`;
+}
+
+function sendRateLimitedResponse(
+  res: VercelResponse,
+  eventType: 'aela_burst_rate_limited' | 'aela_rate_limited',
+  visitorHash: string,
+  ipSource: string,
+  limitResult: AelaRateLimitResult,
+  windowSeconds: number,
+  messagePrefix: string
+): void {
+  const retryAfterSeconds = getRetryAfterSeconds(limitResult.resetAt, windowSeconds);
+  res.setHeader('Retry-After', String(retryAfterSeconds));
+  logSecurityEvent(eventType, 'warn', visitorHash, {
+    limiter: limitResult.limiter,
+    ipSource,
+    count: limitResult.count,
+    limit: limitResult.limit,
+    remaining: limitResult.remaining,
+    resetAt: new Date(limitResult.resetAt).toISOString(),
+    retryAfterSeconds,
+  });
+  res.status(429).json({
+    error: `${messagePrefix} Please wait ${formatWaitDuration(retryAfterSeconds)} and try again, or reach Jethro via Contact below.`,
+    code: 'RATE_LIMITED',
+    retryAfterSeconds,
+  });
+}
+
+async function checkSustainedLimit(
+  rateKey: string,
+  maxRequests: number,
+  windowSeconds: number,
+  serverConfig: ServerConfig,
+  visitorHash: string,
+  ipSource: string,
+  dbLimiterName: string,
+  memoryLimiterName: string
+): Promise<AelaRateLimitResult> {
+  let result: AelaRateLimitResult;
+
+  if (serverConfig.supabaseUrl && serverConfig.supabaseServiceRoleKey) {
+    const dbResult = await enforceAelaRateLimit(
+      rateKey,
+      maxRequests,
+      windowSeconds,
+      dbLimiterName
+    );
+    if (!dbResult.unavailable) {
+      result = dbResult;
+    } else {
+      // Fail gracefully to in-memory limiting rather than locking out all portfolio visitors on RPC failure
+      logSecurityEvent('aela_rate_limit_rpc_fallback', 'high', visitorHash, {
+        limiter: dbLimiterName,
+        fallbackLimiter: memoryLimiterName,
+        ipSource,
+        reason: dbResult.errorCode || 'unavailable',
+      });
+      result = checkAelaMemoryRateLimit(rateKey, maxRequests, windowSeconds, memoryLimiterName);
+    }
+  } else {
+    result = checkAelaMemoryRateLimit(rateKey, maxRequests, windowSeconds, memoryLimiterName);
+  }
+
+  logSecurityEvent('aela_rate_limit_check', 'info', visitorHash, {
+    limiter: result.limiter,
+    ipSource,
+    count: result.count,
+    limit: result.limit,
+    remaining: result.remaining,
+    resetAt: new Date(result.resetAt).toISOString(),
+    allowed: result.allowed,
+  });
+
+  return result;
+}
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (!handlePreflightAndMethod(req, res, ['POST'])) return;
 
-  const ipHash = hashIp(getClientIp(req));
+  const identity = resolveAelaVisitorIdentity(req);
+  const visitorHash = identity.visitorHash;
 
-  // Fast per-instance burst limiter so repeated spam does not hammer Supabase or Gemini
-  const burstRate = checkMemoryRateLimit(`aela_burst:${ipHash}`, BURST_MAX_REQUESTS, BURST_WINDOW_SECONDS);
+  // Fast per-instance burst limiter (15 requests / 60s per visitor key)
+  const burstRate = checkAelaMemoryRateLimit(
+    `aela_burst:${visitorHash}`,
+    BURST_MAX_REQUESTS,
+    BURST_WINDOW_SECONDS,
+    'aela_memory_burst'
+  );
   if (!burstRate.allowed) {
-    logSecurityEvent('aela_burst_rate_limited', 'warn', ipHash);
-    res.status(429).json({
-      error: 'You are sending messages too quickly. Please pause a moment before trying again.',
-    });
+    sendRateLimitedResponse(
+      res,
+      'aela_burst_rate_limited',
+      visitorHash,
+      identity.ipSource,
+      burstRate,
+      BURST_WINDOW_SECONDS,
+      "You're sending messages pretty quickly."
+    );
     return;
   }
 
-  // Dedicated Aela Supabase rate limiter using check_aela_rate_limit & public.aela_rate_limits
-  const serverConfig = getServerConfig();
-  if (serverConfig.supabaseUrl && serverConfig.supabaseServiceRoleKey) {
-    const sustainedRate = await enforceAelaRateLimit(
-      `aela_chat:${ipHash}`,
-      SUSTAINED_MAX_REQUESTS,
-      SUSTAINED_WINDOW_SECONDS
+  if (!identity.hasVerifiedIp) {
+    const poolBurst = checkAelaMemoryRateLimit(
+      'aela_burst:unverified_pool',
+      UNVERIFIED_POOL_BURST_MAX,
+      BURST_WINDOW_SECONDS,
+      'aela_memory_unverified_pool_burst'
     );
-    if (!sustainedRate.allowed) {
-      logSecurityEvent('aela_rate_limited', 'warn', ipHash);
-      res.status(429).json({
-        error: 'Rate limit reached for now. Please wait a few minutes and try again.',
-      });
+    if (!poolBurst.allowed) {
+      sendRateLimitedResponse(
+        res,
+        'aela_burst_rate_limited',
+        visitorHash,
+        identity.ipSource,
+        poolBurst,
+        BURST_WINDOW_SECONDS,
+        'Aela is receiving many requests right now.'
+      );
       return;
     }
   }
@@ -74,11 +181,71 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     logSecurityEvent(
       validation.code,
       validation.code === 'aela_tamper_attempt' ? 'high' : 'warn',
-      ipHash,
+      visitorHash,
       validation.detail ? { field: validation.detail } : {}
     );
     res.status(validation.status).json({ error: validation.error });
     return;
+  }
+
+  const serverConfig = getServerConfig();
+  if (!serverConfig.geminiApiKey) {
+    logSecurityEvent('aela_ai_not_configured', 'high', visitorHash);
+    res.status(503).json({
+      error: 'Aela assistant is currently unavailable because the AI service is not configured yet.',
+      code: 'AI_NOT_CONFIGURED',
+    });
+    return;
+  }
+
+  // Dedicated sustained limiter (60 requests / 5 minutes): Supabase check_aela_rate_limit RPC with
+  // automatic in-memory fallback when unconfigured or RPC unavailable
+  const sustainedRate = await checkSustainedLimit(
+    `aela_chat:${visitorHash}`,
+    SUSTAINED_MAX_REQUESTS,
+    SUSTAINED_WINDOW_SECONDS,
+    serverConfig,
+    visitorHash,
+    identity.ipSource,
+    'aela_supabase_sustained',
+    'aela_memory_sustained_fallback'
+  );
+  if (!sustainedRate.allowed) {
+    sendRateLimitedResponse(
+      res,
+      'aela_rate_limited',
+      visitorHash,
+      identity.ipSource,
+      sustainedRate,
+      SUSTAINED_WINDOW_SECONDS,
+      "You've reached Aela's message limit for now."
+    );
+    return;
+  }
+
+  if (!identity.hasVerifiedIp) {
+    const poolSustained = await checkSustainedLimit(
+      'aela_chat:unverified_pool',
+      UNVERIFIED_POOL_SUSTAINED_MAX,
+      SUSTAINED_WINDOW_SECONDS,
+      serverConfig,
+      visitorHash,
+      identity.ipSource,
+      'aela_supabase_unverified_pool_sustained',
+      'aela_memory_unverified_pool_sustained'
+    );
+    if (!poolSustained.allowed) {
+      sendRateLimitedResponse(
+        res,
+        'aela_rate_limited',
+        visitorHash,
+        identity.ipSource,
+        poolSustained,
+        SUSTAINED_WINDOW_SECONDS,
+        "You've reached Aela's message limit for now."
+      );
+      return;
+    }
   }
 
   try {
@@ -89,19 +256,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     });
   } catch (err: unknown) {
     if (err instanceof AelaProviderError) {
+      const retryAfterSeconds = err.code === 'AI_RATE_LIMITED' ? 30 : undefined;
       logSecurityEvent(
         `aela_${err.code.toLowerCase()}`,
         err.code === 'AI_NOT_CONFIGURED' || err.code === 'AI_PROVIDER_ERROR' ? 'high' : 'warn',
-        ipHash
+        visitorHash,
+        err.code === 'AI_RATE_LIMITED'
+          ? {
+              limiter: 'aela_gemini_upstream',
+              ipSource: identity.ipSource,
+              retryAfterSeconds: 30,
+            }
+          : { ipSource: identity.ipSource }
       );
+      if (retryAfterSeconds) {
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+      }
       res.status(err.httpStatus).json({
         error: err.message,
         code: err.code,
+        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
       });
       return;
     }
 
-    logSecurityEvent('aela_unexpected_error', 'high', ipHash);
+    logSecurityEvent('aela_unexpected_error', 'high', visitorHash);
     res.status(502).json({
       error: 'Aela could not process your request right now. Please try again shortly.',
       code: 'AI_PROVIDER_ERROR',

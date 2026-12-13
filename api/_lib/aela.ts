@@ -1,3 +1,6 @@
+import crypto from 'node:crypto';
+import net from 'node:net';
+import type { VercelRequest } from '@vercel/node';
 import { GoogleGenAI, type Interactions } from '@google/genai';
 import { getServerConfig } from './env.js';
 import { getServiceSupabase } from './supabase.js';
@@ -495,11 +498,249 @@ export async function generateAelaReply(input: AelaValidatedInput): Promise<{
   };
 }
 
+export interface AelaVisitorIdentity {
+  visitorHash: string;
+  hasVerifiedIp: boolean;
+  ipSource: 'vercel_header' | 'edge_header' | 'forwarded_for' | 'socket' | 'unverified';
+  normalizedIp: string;
+}
+
+export interface AelaRateLimitResult {
+  allowed: boolean;
+  count: number;
+  limit: number;
+  remaining: number;
+  resetAt: number;
+  limiter: string;
+  unavailable?: boolean;
+  errorCode?: string;
+}
+
+const aelaMemoryRateLimits = new Map<string, { count: number; resetAt: number }>();
+const MAX_AELA_MEMORY_ENTRIES = 2000;
+
+export function clearAelaMemoryRateLimits(): void {
+  aelaMemoryRateLimits.clear();
+}
+
+export function checkAelaMemoryRateLimit(
+  key: string,
+  maxRequests: number,
+  windowSeconds: number,
+  limiter = 'aela_memory'
+): AelaRateLimitResult {
+  const now = Date.now();
+  const safeWindowSeconds =
+    Number.isInteger(windowSeconds) && windowSeconds >= 1 ? windowSeconds : 60;
+  const safeLimit = Number.isInteger(maxRequests) && maxRequests >= 1 ? maxRequests : 1;
+  const windowMs = safeWindowSeconds * 1000;
+
+  if (typeof key !== 'string' || !key.trim() || !Number.isInteger(maxRequests) || maxRequests < 1) {
+    return {
+      allowed: false,
+      count: safeLimit + 1,
+      limit: safeLimit,
+      remaining: 0,
+      resetAt: now + windowMs,
+      limiter,
+    };
+  }
+
+  // Prune expired buckets opportunistically on warm serverless instances
+  if (aelaMemoryRateLimits.size >= MAX_AELA_MEMORY_ENTRIES) {
+    for (const [entryKey, entry] of aelaMemoryRateLimits.entries()) {
+      if (entry.resetAt <= now) {
+        aelaMemoryRateLimits.delete(entryKey);
+      }
+    }
+  }
+
+  const current = aelaMemoryRateLimits.get(key);
+  if (!current || current.resetAt <= now) {
+    const next = { count: 1, resetAt: now + windowMs };
+    aelaMemoryRateLimits.set(key, next);
+    return {
+      allowed: true,
+      count: 1,
+      limit: maxRequests,
+      remaining: Math.max(0, maxRequests - 1),
+      resetAt: next.resetAt,
+      limiter,
+    };
+  }
+
+  current.count += 1;
+  aelaMemoryRateLimits.set(key, current);
+  return {
+    allowed: current.count <= maxRequests,
+    count: current.count,
+    limit: maxRequests,
+    remaining: Math.max(0, maxRequests - current.count),
+    resetAt: current.resetAt,
+    limiter,
+  };
+}
+
+function normalizeIpCandidate(raw: string): string {
+  let token = raw.trim().replace(/^"+|"+$/g, '');
+  if (!token || /^(unknown|null|undefined|none|localhost|-)$/i.test(token)) {
+    return '';
+  }
+
+  const bracketMatch = token.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketMatch) {
+    token = bracketMatch[1];
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(token)) {
+    token = token.replace(/:\d+$/, '');
+  }
+
+  const zoneIdx = token.indexOf('%');
+  if (zoneIdx !== -1) {
+    token = token.slice(0, zoneIdx);
+  }
+
+  token = token.toLowerCase();
+  if (token.startsWith('::ffff:')) {
+    const mapped = token.slice(7);
+    if (net.isIPv4(mapped)) {
+      token = mapped;
+    }
+  }
+
+  if (net.isIP(token) === 0) {
+    return '';
+  }
+
+  if (token === '0.0.0.0' || token === '::' || token === '0:0:0:0:0:0:0:0') {
+    return '';
+  }
+
+  return token;
+}
+
+function isNonPublicIp(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map((n) => Number(n));
+    const [a, b] = parts;
+    return (
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 192 && b === 168) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return ip === '::1' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd');
+}
+
+function pickNormalizedIp(headerValue: string | string[] | undefined): string {
+  const rawList = Array.isArray(headerValue) ? headerValue : [headerValue || ''];
+  const normalizedCandidates: string[] = [];
+
+  for (const item of rawList) {
+    if (typeof item !== 'string' || !item.trim()) continue;
+    for (const part of item.split(',')) {
+      const normalized = normalizeIpCandidate(part);
+      if (normalized) {
+        normalizedCandidates.push(normalized);
+      }
+    }
+  }
+
+  if (normalizedCandidates.length === 0) {
+    return '';
+  }
+
+  const publicIp = normalizedCandidates.find((ip) => !isNonPublicIp(ip));
+  return publicIp || normalizedCandidates[0];
+}
+
+function hashVisitorToken(prefix: string, value: string, hexLength = 24): string {
+  return crypto.createHash('sha256').update(`${prefix}:${value}`).digest('hex').slice(0, hexLength);
+}
+
+export function resolveAelaVisitorIdentity(req: VercelRequest): AelaVisitorIdentity {
+  const headers = req.headers || {};
+
+  const vercelForwarded = pickNormalizedIp(headers['x-vercel-forwarded-for']);
+  if (vercelForwarded) {
+    return {
+      visitorHash: hashVisitorToken('ip', vercelForwarded, 24),
+      hasVerifiedIp: true,
+      ipSource: 'vercel_header',
+      normalizedIp: vercelForwarded,
+    };
+  }
+
+  for (const headerName of ['x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'fastly-client-ip'] as const) {
+    const ip = pickNormalizedIp(headers[headerName]);
+    if (ip) {
+      return {
+        visitorHash: hashVisitorToken('ip', ip, 24),
+        hasVerifiedIp: true,
+        ipSource: 'edge_header',
+        normalizedIp: ip,
+      };
+    }
+  }
+
+  const forwardedIp = pickNormalizedIp(headers['x-forwarded-for']);
+  if (forwardedIp) {
+    return {
+      visitorHash: hashVisitorToken('ip', forwardedIp, 24),
+      hasVerifiedIp: true,
+      ipSource: 'forwarded_for',
+      normalizedIp: forwardedIp,
+    };
+  }
+
+  const vercelProxied = pickNormalizedIp(headers['x-vercel-proxied-for']);
+  if (vercelProxied) {
+    return {
+      visitorHash: hashVisitorToken('ip', vercelProxied, 24),
+      hasVerifiedIp: true,
+      ipSource: 'vercel_header',
+      normalizedIp: vercelProxied,
+    };
+  }
+
+  const socketIp = pickNormalizedIp(req.socket?.remoteAddress);
+  if (socketIp) {
+    return {
+      visitorHash: hashVisitorToken('ip', socketIp, 24),
+      hasVerifiedIp: true,
+      ipSource: 'socket',
+      normalizedIp: socketIp,
+    };
+  }
+
+  // Fallback when proxy strips or sends unusable IP headers: isolate by coarse client header fingerprint
+  const ua = typeof headers['user-agent'] === 'string' ? headers['user-agent'].trim().slice(0, 180) : '';
+  const lang =
+    typeof headers['accept-language'] === 'string'
+      ? headers['accept-language'].trim().slice(0, 80)
+      : '';
+  const anonDigest = hashVisitorToken('anon', `${ua}|${lang}`, 20);
+
+  return {
+    visitorHash: `anon_${anonDigest}`,
+    hasVerifiedIp: false,
+    ipSource: 'unverified',
+    normalizedIp: '',
+  };
+}
+
 export async function enforceAelaRateLimit(
   rateKey: string,
   maxRequests: number,
-  windowSeconds: number
-): Promise<{ allowed: boolean; remaining: number }> {
+  windowSeconds: number,
+  limiter = 'aela_supabase_sustained'
+): Promise<AelaRateLimitResult> {
+  const now = Date.now();
+  const safeLimit = Number.isInteger(maxRequests) && maxRequests >= 1 ? maxRequests : 1;
+  const fallbackResetAt =
+    now + (Number.isInteger(windowSeconds) && windowSeconds > 0 ? windowSeconds * 1000 : 60_000);
   const trimmedKey = typeof rateKey === 'string' ? rateKey.trim() : '';
   if (
     !trimmedKey ||
@@ -513,12 +754,30 @@ export async function enforceAelaRateLimit(
     windowSeconds < 1 ||
     windowSeconds > 86400
   ) {
-    return { allowed: false, remaining: 0 };
+    return {
+      allowed: false,
+      count: safeLimit + 1,
+      limit: safeLimit,
+      remaining: 0,
+      resetAt: fallbackResetAt,
+      limiter,
+    };
   }
+
+  const buildUnavailable = (errorCode: string): AelaRateLimitResult => ({
+    allowed: false,
+    count: 0,
+    limit: maxRequests,
+    remaining: 0,
+    resetAt: fallbackResetAt,
+    limiter,
+    unavailable: true,
+    errorCode,
+  });
 
   const config = getServerConfig();
   if (!config.supabaseUrl || !config.supabaseServiceRoleKey) {
-    return { allowed: false, remaining: 0 };
+    return buildUnavailable('SUPABASE_NOT_CONFIGURED');
   }
 
   try {
@@ -529,27 +788,42 @@ export async function enforceAelaRateLimit(
       p_window_seconds: windowSeconds,
     });
 
-    if (
-      error ||
-      !Array.isArray(data) ||
-      data.length === 0 ||
-      !data[0] ||
-      typeof data[0].allowed !== 'boolean'
-    ) {
-      return { allowed: false, remaining: 0 };
+    if (error) {
+      return buildUnavailable(typeof error.code === 'string' && error.code ? error.code : 'RPC_ERROR');
     }
 
-    const remaining =
-      typeof data[0].remaining === 'number' && Number.isFinite(data[0].remaining)
-        ? Math.max(0, Math.floor(data[0].remaining))
-        : 0;
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || typeof row.allowed !== 'boolean') {
+      return buildUnavailable('INVALID_RPC_RESPONSE');
+    }
+
+    const rawRemaining =
+      typeof row.remaining === 'number'
+        ? row.remaining
+        : typeof row.remaining === 'string' && row.remaining.trim() !== ''
+          ? Number(row.remaining)
+          : Number.NaN;
+    const remaining = Number.isFinite(rawRemaining)
+      ? Math.max(0, Math.min(maxRequests, Math.floor(rawRemaining)))
+      : 0;
+
+    const count = row.allowed ? Math.max(1, maxRequests - remaining) : maxRequests + 1;
+
+    const parsedResetMs =
+      typeof row.reset_at === 'string' ? Date.parse(row.reset_at) : Number.NaN;
+    // Preserve finite RPC reset_at even if DB/lambda clocks differ slightly so Retry-After stays bounded
+    const resetAt = Number.isFinite(parsedResetMs) ? parsedResetMs : fallbackResetAt;
 
     return {
-      allowed: data[0].allowed,
+      allowed: row.allowed,
+      count,
+      limit: maxRequests,
       remaining,
+      resetAt,
+      limiter,
     };
   } catch {
-    return { allowed: false, remaining: 0 };
+    return buildUnavailable('RPC_EXCEPTION');
   }
 }
 
