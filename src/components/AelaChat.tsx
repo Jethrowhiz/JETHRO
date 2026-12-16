@@ -324,7 +324,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
       }
 
       if (err instanceof AelaClientError) {
-        const isUnconfigured = err.code === 'AI_NOT_CONFIGURED' || err.status === 503;
+        const isUnconfigured = err.code === 'AI_NOT_CONFIGURED';
         const isRateLimited =
           err.status === 429 || err.code === 'RATE_LIMITED' || err.code === 'AI_RATE_LIMITED';
         const waitSeconds = isRateLimited

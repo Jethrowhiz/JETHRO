@@ -21,6 +21,8 @@ const SUSTAINED_MAX_REQUESTS = 60;
 const SUSTAINED_WINDOW_SECONDS = 300;
 const UNVERIFIED_POOL_BURST_MAX = 90;
 const UNVERIFIED_POOL_SUSTAINED_MAX = 300;
+// Keep handler total execution strictly below Vercel's 30s maxDuration (vercel.json)
+const VERCEL_HANDLER_DEADLINE_MS = 22000;
 
 function getRetryAfterSeconds(resetAt: number, maxWindowSeconds: number): number {
   const diffSeconds = Math.ceil((resetAt - Date.now()) / 1000);
@@ -72,11 +74,12 @@ async function checkSustainedLimit(
   visitorHash: string,
   ipSource: string,
   dbLimiterName: string,
-  memoryLimiterName: string
+  memoryLimiterName: string,
+  rpcState: { skipFurtherRpc: boolean }
 ): Promise<AelaRateLimitResult> {
   let result: AelaRateLimitResult;
 
-  if (serverConfig.supabaseUrl && serverConfig.supabaseServiceRoleKey) {
+  if (!rpcState.skipFurtherRpc && serverConfig.supabaseUrl && serverConfig.supabaseServiceRoleKey) {
     const dbResult = await enforceAelaRateLimit(
       rateKey,
       maxRequests,
@@ -86,6 +89,7 @@ async function checkSustainedLimit(
     if (!dbResult.unavailable) {
       result = dbResult;
     } else {
+      rpcState.skipFurtherRpc = true;
       // Fail gracefully to in-memory limiting rather than locking out all portfolio visitors on RPC failure
       logSecurityEvent('aela_rate_limit_rpc_fallback', 'high', visitorHash, {
         limiter: dbLimiterName,
@@ -113,6 +117,9 @@ async function checkSustainedLimit(
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
+  const requestStartedAt = Date.now();
+  const requestDeadlineAt = requestStartedAt + VERCEL_HANDLER_DEADLINE_MS;
+
   if (!handlePreflightAndMethod(req, res, ['POST'])) return;
 
   const identity = resolveAelaVisitorIdentity(req);
@@ -189,8 +196,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }
 
   const serverConfig = getServerConfig();
-  if (!serverConfig.geminiApiKey) {
-    logSecurityEvent('aela_ai_not_configured', 'high', visitorHash);
+  if (!serverConfig.openrouterApiKey) {
+    logSecurityEvent('aela_ai_not_configured', 'high', visitorHash, {
+      provider: 'openrouter',
+    });
     res.status(503).json({
       error: 'Aela assistant is currently unavailable because the AI service is not configured yet.',
       code: 'AI_NOT_CONFIGURED',
@@ -200,6 +209,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
   // Dedicated sustained limiter (60 requests / 5 minutes): Supabase check_aela_rate_limit RPC with
   // automatic in-memory fallback when unconfigured or RPC unavailable
+  const rpcState = { skipFurtherRpc: false };
   const sustainedRate = await checkSustainedLimit(
     `aela_chat:${visitorHash}`,
     SUSTAINED_MAX_REQUESTS,
@@ -208,7 +218,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     visitorHash,
     identity.ipSource,
     'aela_supabase_sustained',
-    'aela_memory_sustained_fallback'
+    'aela_memory_sustained_fallback',
+    rpcState
   );
   if (!sustainedRate.allowed) {
     sendRateLimitedResponse(
@@ -232,7 +243,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       visitorHash,
       identity.ipSource,
       'aela_supabase_unverified_pool_sustained',
-      'aela_memory_unverified_pool_sustained'
+      'aela_memory_unverified_pool_sustained',
+      rpcState
     );
     if (!poolSustained.allowed) {
       sendRateLimitedResponse(
@@ -249,12 +261,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   }
 
   try {
-    const result = await generateAelaReply(validation.data);
+    const result = await generateAelaReply(validation.data, { deadlineAt: requestDeadlineAt });
     res.status(200).json({
       reply: result.reply,
       actions: result.actions,
     });
   } catch (err: unknown) {
+    const elapsedMs = Date.now() - requestStartedAt;
     if (err instanceof AelaProviderError) {
       const retryAfterSeconds = err.code === 'AI_RATE_LIMITED' ? 30 : undefined;
       logSecurityEvent(
@@ -263,11 +276,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         visitorHash,
         err.code === 'AI_RATE_LIMITED'
           ? {
-              limiter: 'aela_gemini_upstream',
+              provider: 'openrouter',
+              limiter: 'aela_openrouter_upstream',
               ipSource: identity.ipSource,
+              model: err.model ?? null,
+              upstreamStatus: err.upstreamStatus ?? 429,
+              reason: err.reason ?? 'upstream_rate_limited',
               retryAfterSeconds: 30,
+              attempts: err.attempts ?? null,
+              elapsedMs,
             }
-          : { ipSource: identity.ipSource }
+          : {
+              provider: 'openrouter',
+              ipSource: identity.ipSource,
+              model: err.model ?? null,
+              upstreamStatus: err.upstreamStatus ?? null,
+              reason: err.reason ?? null,
+              attempts: err.attempts ?? null,
+              elapsedMs,
+            }
       );
       if (retryAfterSeconds) {
         res.setHeader('Retry-After', String(retryAfterSeconds));
@@ -280,7 +307,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
 
-    logSecurityEvent('aela_unexpected_error', 'high', visitorHash);
+    logSecurityEvent('aela_unexpected_error', 'high', visitorHash, {
+      ipSource: identity.ipSource,
+      elapsedMs,
+    });
     res.status(502).json({
       error: 'Aela could not process your request right now. Please try again shortly.',
       code: 'AI_PROVIDER_ERROR',
