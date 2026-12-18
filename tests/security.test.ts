@@ -15,6 +15,7 @@ process.env.RESEND_API_KEY = 're_mock_resend_key_never_exposed';
 process.env.RESEND_FROM_EMAIL = 'books@jethro.dev';
 process.env.ALLOWED_ORIGIN = 'https://jethro.dev';
 process.env.DOWNLOAD_TOKEN_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+process.env.OPENROUTER_API_KEY = 'or_mock_never_exposed';
 process.env.ADMIN_API_SECRET = 'super_strong_admin_secret_at_least_32_chars';
 process.env.ADMIN_TOTP_SECRET = 'JBSWY3DPEHPK3PXP';
 
@@ -92,6 +93,9 @@ interface MockDbState {
   aelaRateLimitRpcErrorCode: string;
   aelaRateLimitCustomRow: Record<string, any> | null;
   aelaRateLimitDelayMs: number;
+  resendMockStatus: number | null;
+  resendMockTimeout: boolean;
+  resendMockMalformed: boolean;
 }
 
 const mockState: MockDbState = {
@@ -141,6 +145,9 @@ const mockState: MockDbState = {
   aelaRateLimitRpcErrorCode: '',
   aelaRateLimitCustomRow: null,
   aelaRateLimitDelayMs: 0,
+  resendMockStatus: null,
+  resendMockTimeout: false,
+  resendMockMalformed: false,
 };
 
 function getTableRows(table: string): Record<string, any>[] {
@@ -468,6 +475,7 @@ import downloadHandler from '../api/books/download';
 import adminBooksHandler from '../api/admin/books';
 import adminOrdersHandler from '../api/admin/orders';
 import aelaChatHandler from '../api/aela-chat';
+import contactHandler from '../api/contact';
 import {
   AELA_PUBLIC_SYSTEM_PROMPT,
   AELA_SUPABASE_RPC_TIMEOUT_MS,
@@ -511,17 +519,20 @@ function createMockReq({
   body,
   rawBody,
   query = {},
+  url,
   ip = '198.51.100.42',
 }: {
   method?: string;
-  headers?: Record<string, string>;
+  headers?: Record<string, string | string[]>;
   body?: any;
   rawBody?: Buffer | string;
-  query?: Record<string, string>;
+  query?: Record<string, string | string[]>;
+  url?: string;
   ip?: string;
 }): VercelRequest {
   return {
     method,
+    url,
     headers: {
       origin: 'https://jethro.dev',
       'content-type': 'application/json',
@@ -539,6 +550,7 @@ function createMockRes() {
   const headers: Record<string, string> = {};
   let statusCode = 200;
   let jsonBody: any = null;
+  let textBody: string | null = null;
 
   const res = {
     setHeader: (k: string, v: string) => {
@@ -552,12 +564,28 @@ function createMockRes() {
       jsonBody = data;
       return res;
     },
-    end: () => res,
+    send: (data: any) => {
+      if (typeof data === 'string') {
+        textBody = data;
+      } else {
+        jsonBody = data;
+      }
+      return res;
+    },
+    end: (data?: any) => {
+      if (typeof data === 'string') {
+        textBody = data;
+      }
+      return res;
+    },
     get statusCode() {
       return statusCode;
     },
     get body() {
       return jsonBody;
+    },
+    get text() {
+      return textBody;
     },
     get headers() {
       return headers;
@@ -567,6 +595,7 @@ function createMockRes() {
   return res as unknown as VercelResponse & {
     statusCode: number;
     body: any;
+    text: string | null;
     headers: Record<string, string>;
   };
 }
@@ -622,6 +651,9 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
     mockState.aelaRateLimitRpcErrorCode = '';
     mockState.aelaRateLimitCustomRow = null;
     mockState.aelaRateLimitDelayMs = 0;
+    mockState.resendMockStatus = null;
+    mockState.resendMockTimeout = false;
+    mockState.resendMockMalformed = false;
     mockState.openrouterMockReply =
       'Hi! Jethro Samson builds web apps, AI integrations, and Web3 products. Visit [Projects](#projects) or use [Contact](#contact).';
     delete process.env.OPENROUTER_API_KEY;
@@ -695,11 +727,31 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
           return new Response(JSON.stringify(resp), { status: 200 });
         }
         if (url.includes('api.resend.com/emails')) {
+          if (mockState.resendMockTimeout) {
+            const timeoutErr = new Error('The operation timed out');
+            timeoutErr.name = 'TimeoutError';
+            throw timeoutErr;
+          }
           if (mockState.failResendEmail) {
             return new Response(JSON.stringify({ message: 'Resend error' }), { status: 500 });
           }
+          if (mockState.resendMockStatus !== null) {
+            return new Response(JSON.stringify({ message: 'Mock Resend upstream error' }), {
+              status: mockState.resendMockStatus,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
           mockState.resendCalls.push(JSON.parse(String(init?.body || '{}')));
-          return new Response(JSON.stringify({ id: 'email_123' }), { status: 200 });
+          if (mockState.resendMockMalformed) {
+            return new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ id: 'email_123' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
         }
         if (url === OPENROUTER_CHAT_COMPLETIONS_URL) {
           const rawHeaders = (init?.headers || {}) as Record<string, string>;
@@ -3469,7 +3521,7 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
       }
     };
     walk(apiRoot);
-    expect(apiFiles.length).toBe(15);
+    expect(apiFiles.length).toBe(16);
 
     const relImportRegex = /\b(?:import|export)\b[\s\S]*?\bfrom\s+['"](\.\.?\/[^'"]+)['"]/g;
     for (const file of apiFiles) {
@@ -4761,5 +4813,337 @@ describe('Bookstore & Paystack Security Hardening Suite', () => {
       mockState.aelaRateLimitRpcErrorCode = '';
       mockState.aelaRateLimitDelayMs = 0;
     }
+  });
+
+  it('43. Secures /api/contact endpoint, handles unconfigured email honestly, delivers valid inquiries via Resend, and keeps portfolio metadata accurate', async () => {
+    // 1. Unconfigured RESEND_* returns explicit 503 EMAIL_NOT_CONFIGURED rather than faking delivery
+    const origResendKey = process.env.RESEND_API_KEY;
+    const origFromEmail = process.env.RESEND_FROM_EMAIL;
+    delete process.env.RESEND_API_KEY;
+    delete process.env.RESEND_FROM_EMAIL;
+    try {
+      const unconfiguredRes = createMockRes();
+      await contactHandler(
+        createMockReq({
+          ip: '198.51.100.240',
+          body: {
+            name: 'Ada Lovelace',
+            email: 'ada@example.com',
+            subject: 'Engineering Role / Opportunity',
+            message: 'We would love to discuss a full-stack engineering role.',
+          },
+        }),
+        unconfiguredRes
+      );
+      expect(unconfiguredRes.statusCode).toBe(503);
+      expect(unconfiguredRes.body.ok).toBe(false);
+      expect(unconfiguredRes.body.delivered).toBe(false);
+      expect(unconfiguredRes.body.code).toBe('EMAIL_NOT_CONFIGURED');
+    } finally {
+      if (origResendKey !== undefined) process.env.RESEND_API_KEY = origResendKey;
+      if (origFromEmail !== undefined) process.env.RESEND_FROM_EMAIL = origFromEmail;
+    }
+
+    // 2. Rejects bad Origin, wrong Content-Type, honeypot bots, invalid emails, and short messages
+    const badOriginContact = createMockRes();
+    await contactHandler(
+      createMockReq({
+        ip: '198.51.100.241',
+        headers: { origin: 'https://evil-site.example' },
+        body: { name: 'Test', email: 'test@example.com', message: 'Hello world test' },
+      }),
+      badOriginContact
+    );
+    expect(badOriginContact.statusCode).toBe(403);
+
+    const botContact = createMockRes();
+    await contactHandler(
+      createMockReq({
+        ip: '198.51.100.241',
+        body: {
+          name: 'Bot User',
+          email: 'bot@example.com',
+          message: 'Automated spam message',
+          website: 'https://spam.example',
+        },
+      }),
+      botContact
+    );
+    expect(botContact.statusCode).toBe(403);
+
+    const badEmailContact = createMockRes();
+    await contactHandler(
+      createMockReq({
+        ip: '198.51.100.241',
+        body: {
+          name: 'Ada',
+          email: 'not-an-email',
+          message: 'Valid length inquiry message here.',
+        },
+      }),
+      badEmailContact
+    );
+    expect(badEmailContact.statusCode).toBe(400);
+    expect(badEmailContact.body.code).toBe('INVALID_EMAIL');
+
+    const shortMsgContact = createMockRes();
+    await contactHandler(
+      createMockReq({
+        ip: '198.51.100.241',
+        body: {
+          name: 'Ada',
+          email: 'ada@example.com',
+          message: 'Hi',
+        },
+      }),
+      shortMsgContact
+    );
+    expect(shortMsgContact.statusCode).toBe(400);
+    expect(shortMsgContact.body.code).toBe('INVALID_MESSAGE');
+
+    // 3. Valid email-channel submission delivers via Resend with HTML escaping & safe logs (no raw message or key logged)
+    const capturedLogs: string[] = [];
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation((...args: any[]) => {
+      capturedLogs.push(args.map((a) => String(a)).join(' '));
+    });
+    try {
+      const validContactRes = createMockRes();
+      await contactHandler(
+        createMockReq({
+          ip: '198.51.100.242',
+          body: {
+            name: 'Grace Hopper',
+            email: 'Grace@Example.com',
+            subject: 'Full-Stack / Web App Project',
+            message: 'Interested in building a <script>alert(1)</script> dashboard platform together.',
+          },
+        }),
+        validContactRes
+      );
+      expect(validContactRes.statusCode).toBe(200);
+      expect(validContactRes.body.delivered).toBe(true);
+      expect(validContactRes.body.messageId).toBe('email_123');
+      expect(validContactRes.body.message).toContain('sent successfully');
+      expect(mockState.resendCalls.length).toBe(1);
+      expect(mockState.resendCalls[0].to).toEqual(['jethrosamson13@gmail.com']);
+      expect(mockState.resendCalls[0].reply_to).toBe('grace@example.com');
+      expect(mockState.resendCalls[0].html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+      expect(mockState.resendCalls[0].html).not.toContain('<script>');
+      const serialized = capturedLogs.join('\n');
+      expect(serialized).not.toContain('alert(1)');
+      expect(serialized).not.toContain('re_mock_resend_key');
+    } finally {
+      infoSpy.mockRestore();
+    }
+
+    // 4. Portfolio SEO, honest resume handling, and removal of fake metrics assertions
+    const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+    expect(indexHtml).toContain('google-site-verification');
+    expect(indexHtml).toContain('rel="canonical" href="https://jethrosamson.vercel.app/"');
+    expect(indexHtml).toContain('property="og:image"');
+    expect(indexHtml).toContain('application/ld+json');
+    expect(fs.existsSync(path.resolve(process.cwd(), 'public/robots.txt'))).toBe(true);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'public/sitemap.xml'))).toBe(true);
+
+    const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    expect(appSource).not.toContain('HighlightsStrip');
+    expect(appSource).not.toContain('PageLoader');
+
+    const contactSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/Contact.tsx'),
+      'utf8'
+    );
+    expect(contactSource).toContain('/api/contact');
+
+    const skillsSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/data/skillsData.ts'),
+      'utf8'
+    );
+    expect(skillsSource).toContain('Web3 Development');
+    expect(skillsSource).not.toContain('AI & Desktop Systems');
+    expect(skillsSource).not.toContain('OpenRouter');
+
+    const experienceSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/data/experienceData.ts'),
+      'utf8'
+    );
+    expect(experienceSource).toContain('Sandlip Oasis');
+    expect(experienceSource).toContain('Frontend Developer');
+    expect(experienceSource).toContain('16 February 2026 – September 2026');
+
+    const currentProjectsSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/data/projectsData.ts'),
+      'utf8'
+    );
+    expect(currentProjectsSource).not.toContain('portfolio-commerce');
+    expect(currentProjectsSource).not.toContain(
+      'Full-Stack Portfolio, Digital Bookstore & AI Assistant'
+    );
+  });
+
+  it('44. Handles /api/contact Resend errors, timeouts, malformed responses, rate limits, and verifies WhatsApp Cloud API removal', async () => {
+    const contactLogs: string[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: any[]) => {
+      contactLogs.push(args.map((a) => String(a)).join(' '));
+    });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: any[]) => {
+      contactLogs.push(args.map((a) => String(a)).join(' '));
+    });
+
+    try {
+      // 1. Resend upstream 429 rate-limit -> 503 with delivered: false
+      mockState.resendMockStatus = 429;
+      const rateUpstreamRes = createMockRes();
+      await contactHandler(
+        createMockReq({
+          ip: '198.51.100.244',
+          body: {
+            name: 'Ada Lovelace',
+            email: 'ada@example.com',
+            subject: 'AI Integration',
+            message: 'Testing Resend rate limit error handling cleanly.',
+          },
+        }),
+        rateUpstreamRes
+      );
+      expect(rateUpstreamRes.statusCode).toBe(503);
+      expect(rateUpstreamRes.body.delivered).toBe(false);
+      expect(rateUpstreamRes.body.code).toBe('EMAIL_RATE_LIMITED');
+
+      // 2. Resend upstream 500 error -> 502 with delivered: false
+      mockState.resendMockStatus = 500;
+      const serverErrRes = createMockRes();
+      await contactHandler(
+        createMockReq({
+          ip: '198.51.100.244',
+          body: {
+            name: 'Ada Lovelace',
+            email: 'ada@example.com',
+            subject: 'AI Integration',
+            message: 'Testing Resend 500 error handling cleanly.',
+          },
+        }),
+        serverErrRes
+      );
+      expect(serverErrRes.statusCode).toBe(502);
+      expect(serverErrRes.body.delivered).toBe(false);
+      expect(serverErrRes.body.code).toBe('EMAIL_DELIVERY_FAILED');
+      mockState.resendMockStatus = null;
+
+      // 3. Resend malformed JSON missing `id` never reports false success
+      mockState.resendMockMalformed = true;
+      const malformedRes = createMockRes();
+      await contactHandler(
+        createMockReq({
+          ip: '198.51.100.244',
+          body: {
+            name: 'Ada Lovelace',
+            email: 'ada@example.com',
+            subject: 'Frontend Engineering',
+            message: 'Testing missing email ID safeguard cleanly.',
+          },
+        }),
+        malformedRes
+      );
+      expect(malformedRes.statusCode).toBe(502);
+      expect(malformedRes.body.delivered).toBe(false);
+      expect(malformedRes.body.code).toBe('EMAIL_DELIVERY_FAILED');
+      mockState.resendMockMalformed = false;
+
+      // 4. Resend timeout -> 504 EMAIL_TIMEOUT without hanging
+      mockState.resendMockTimeout = true;
+      const timeoutRes = createMockRes();
+      await contactHandler(
+        createMockReq({
+          ip: '198.51.100.244',
+          body: {
+            name: 'Ada Lovelace',
+            email: 'ada@example.com',
+            subject: 'Web3 / Smart Contracts',
+            message: 'Testing timeout handling cleanly.',
+          },
+        }),
+        timeoutRes
+      );
+      expect(timeoutRes.statusCode).toBe(504);
+      expect(timeoutRes.body.delivered).toBe(false);
+      expect(timeoutRes.body.code).toBe('EMAIL_TIMEOUT');
+      mockState.resendMockTimeout = false;
+
+      // 5. Enforces per-IP rate limiting (5/600s -> 6th request gets 429)
+      for (let i = 0; i < 5; i++) {
+        const okRes = createMockRes();
+        await contactHandler(
+          createMockReq({
+            ip: '198.51.100.245',
+            body: {
+              name: 'Margaret Hamilton',
+              email: 'margaret@example.com',
+              subject: 'Engineering Role / Opportunity',
+              message: `Contact request ${i} with sufficient length.`,
+            },
+          }),
+          okRes
+        );
+        expect(okRes.statusCode).toBe(200);
+        expect(okRes.body.delivered).toBe(true);
+      }
+
+      const rateLimitedRes = createMockRes();
+      await contactHandler(
+        createMockReq({
+          ip: '198.51.100.245',
+          body: {
+            name: 'Margaret Hamilton',
+            email: 'margaret@example.com',
+            subject: 'Engineering Role / Opportunity',
+            message: 'Sixth submission within 600s should trigger rate limit.',
+          },
+        }),
+        rateLimitedRes
+      );
+      expect(rateLimitedRes.statusCode).toBe(429);
+      expect(rateLimitedRes.body.delivered).toBe(false);
+      expect(rateLimitedRes.body.code).toBe('RATE_LIMITED');
+
+      // 6. Verify secrets and visitor message contents never appear in logs
+      const combinedLogs = contactLogs.join('\n');
+      expect(combinedLogs).not.toContain('re_mock_resend_key_never_exposed');
+      expect(combinedLogs).not.toContain('Ada Lovelace');
+      expect(combinedLogs).not.toContain('ada@example.com');
+      expect(combinedLogs).not.toContain('Margaret Hamilton');
+    } finally {
+      warnSpy.mockRestore();
+      errSpy.mockRestore();
+      mockState.resendMockStatus = null;
+      mockState.resendMockTimeout = false;
+      mockState.resendMockMalformed = false;
+    }
+
+    // 7. Confirm WhatsApp Cloud API / webhook files and env vars are completely removed
+    expect(fs.existsSync(path.resolve(process.cwd(), 'api/whatsapp'))).toBe(false);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'api/_lib/whatsapp.ts'))).toBe(false);
+    const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf8');
+    expect(envExample).not.toContain('WHATSAPP_');
+    expect(envExample).toContain('RESEND_API_KEY');
+    expect(envExample).toContain('RESEND_FROM_EMAIL');
+    expect(envExample).toContain('jethrosamson13@gmail.com');
+
+    // 8. Frontend contact forms submit only to /api/contact with no RESEND secrets or redirects
+    const contactSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/Contact.tsx'),
+      'utf8'
+    );
+    const hireModalSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/Modals/HireModal.tsx'),
+      'utf8'
+    );
+    expect(contactSrc).toContain("'/api/contact'");
+    expect(contactSrc).not.toContain('/api/whatsapp');
+    expect(hireModalSrc).toContain("'/api/contact'");
+    expect(hireModalSrc).not.toContain('/api/whatsapp');
+    expect(hireModalSrc).not.toContain('wa.me');
+    expect(contactSrc).not.toContain('RESEND_API_KEY');
+    expect(hireModalSrc).not.toContain('RESEND_API_KEY');
   });
 });

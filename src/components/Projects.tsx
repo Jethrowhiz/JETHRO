@@ -1,238 +1,380 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { ArrowRight, ArrowUpRight, Code2, FileText } from 'lucide-react';
 import { Project } from '../types';
 import { projectsData } from '../data/projectsData';
-import { motion, AnimatePresence } from 'framer-motion';
 
 interface ProjectsProps {
   onOpenPreview: (project: Project) => void;
   onOpenCode: (project: Project) => void;
 }
 
-// Minimal colored tech badges matching mrbayo.dev
-const renderTechIcon = (techName: string) => {
-  const lower = techName.toLowerCase();
-
-  if (lower.includes('python')) {
-    return (
-      <svg className="w-3.5 h-3.5 text-[#3776AB] flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
-        <path d="M12 2C8.7 2 8.7 3.4 8.7 3.4L8.7 5.6H12.3V6.2H5.1C5.1 6.2 2 6 2 9.6C2 13.2 4.6 13.1 4.6 13.1L6.1 13.1L6.1 11.3C6.1 9.4 7.7 9.4 7.7 9.4L11.5 9.4C12.4 9.4 13.2 8.6 13.2 7.7L13.2 3.9C13.2 3 12.4 2 12 2ZM10.2 3.3C10.6 3.3 11 3.7 11 4.1C11 4.5 10.6 4.9 10.2 4.9C9.8 4.9 9.4 4.5 9.4 4.1C9.4 3.7 9.8 3.3 10.2 3.3ZM12 22C15.3 22 15.3 20.6 15.3 20.6L15.3 18.4H11.7V17.8H18.9C18.9 17.8 22 18 22 14.4C22 10.8 19.4 10.9 19.4 10.9L17.9 10.9L17.9 12.7C17.9 14.6 16.3 14.6 16.3 14.6L12.5 14.6C11.6 14.6 10.8 15.4 10.8 16.3L10.8 20.1C10.8 21 11.6 22 12 22ZM13.8 20.7C13.4 20.7 13 20.3 13 19.9C13 19.5 13.4 19.1 13.8 19.1C14.2 19.1 14.6 19.5 14.6 19.9C14.6 20.3 14.2 20.7 13.8 20.7Z"/>
-      </svg>
-    );
+const getStatusBadgeClasses = (status: Project['status']): string => {
+  switch (status) {
+    case 'Production':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+    case 'Active Development':
+      return 'bg-[#FDF2F1] text-[#8B1E13] border-[#8B1E13]/20';
+    default:
+      return 'bg-slate-100 text-slate-700 border-slate-200';
   }
-
-  if (lower.includes('fastapi')) {
-    return (
-      <svg className="w-3.5 h-3.5 text-[#05998B] flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
-        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 15v-4H8l5-7v4h3l-5 7z"/>
-      </svg>
-    );
-  }
-
-  if (lower.includes('django')) {
-    return (
-      <span className="text-[#092E20] font-black text-[10px] font-mono leading-none tracking-tight">
-        dj
-      </span>
-    );
-  }
-
-  if (lower.includes('next')) {
-    return (
-      <svg className="w-3.5 h-3.5 text-[#111827] flex-shrink-0" viewBox="0 0 180 180" fill="currentColor">
-        <circle cx="90" cy="90" r="85" fill="#111827" />
-        <path d="M117 122V58H104L68 112V58H56V122H68L106 66V122H117Z" fill="white" />
-      </svg>
-    );
-  }
-
-  if (lower.includes('react')) {
-    return (
-      <svg className="w-3.5 h-3.5 text-[#00D8FF] flex-shrink-0" viewBox="0 0 115.3 100" fill="currentColor">
-        <ellipse cx="57.65" cy="50" rx="13" ry="13" />
-        <ellipse cx="57.65" cy="50" rx="55" ry="21.5" fill="none" stroke="currentColor" strokeWidth="6" />
-        <ellipse cx="57.65" cy="50" rx="55" ry="21.5" fill="none" stroke="currentColor" strokeWidth="6" transform="rotate(60 57.65 50)" />
-        <ellipse cx="57.65" cy="50" rx="55" ry="21.5" fill="none" stroke="currentColor" strokeWidth="6" transform="rotate(120 57.65 50)" />
-      </svg>
-    );
-  }
-
-  if (lower.includes('node')) {
-    return (
-      <svg className="w-3.5 h-3.5 text-[#539E43] flex-shrink-0" viewBox="0 0 32 32" fill="currentColor">
-        <path d="M16 2.5l12 6.9v13.8L16 30 4 23.2V9.4L16 2.5zm0 3.3L6.5 11.2v10.2L16 26.8l9.5-5.4V11.2L16 5.8z" />
-        <path d="M16 11l6 3.5v7l-6 3.5-6-3.5v-7l6-3.5z" />
-      </svg>
-    );
-  }
-
-  if (lower.includes('html')) {
-    return (
-      <span className="w-3.5 h-3.5 rounded-[2px] bg-[#E34F26] text-white text-[9px] font-bold flex items-center justify-center font-mono leading-none">
-        5
-      </span>
-    );
-  }
-
-  if (lower.includes('css')) {
-    return (
-      <span className="w-3.5 h-3.5 rounded-[2px] bg-[#1572B6] text-white text-[9px] font-bold flex items-center justify-center font-mono leading-none">
-        #
-      </span>
-    );
-  }
-
-  if (lower.includes('javascript') || lower === 'js') {
-    return (
-      <span className="w-3.5 h-3.5 rounded-[2px] bg-[#F7DF1E] text-black text-[9px] font-bold flex items-center justify-center font-mono leading-none">
-        JS
-      </span>
-    );
-  }
-
-  if (lower.includes('typescript') || lower === 'ts') {
-    return (
-      <span className="w-3.5 h-3.5 rounded-[2px] bg-[#3178C6] text-white text-[9px] font-bold flex items-center justify-center font-mono leading-none">
-        TS
-      </span>
-    );
-  }
-
-  if (lower.includes('tailwind')) {
-    return (
-      <svg className="w-3.5 h-3.5 text-[#06B6D4] flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
-        <path d="M12.001 4.8c-3.2 0-5.2 1.6-6 4.8 1.2-1.6 2.6-2.2 4.2-1.8.913.228 1.565.89 2.288 1.624C13.666 10.618 15.027 12 18.001 12c3.2 0 5.2-1.6 6-4.8-1.2 1.6-2.6 2.2-4.2 1.8-.913-.228-1.565-.89-2.288-1.624C16.337 6.182 14.976 4.8 12.001 4.8zm-6 7.2c-3.2 0-5.2 1.6-6 4.8 1.2-1.6 2.6-2.2 4.2-1.8.913.228 1.565.89 2.288 1.624 1.177 1.194 2.538 2.576 5.512 2.576 3.2 0 5.2-1.6 6-4.8-1.2 1.6-2.6 2.2-4.2 1.8-.913-.228-1.565-.89-2.288-1.624C10.336 13.382 8.975 12 6.001 12z" />
-      </svg>
-    );
-  }
-
-  if (lower.includes('stacks') || lower.includes('stx')) {
-    return (
-      <svg className="w-3.5 h-3.5 text-[#5546FF] flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M4 7l8-4 8 4-8 4-8-4z" />
-        <path d="M4 12l8 4 8-4" />
-        <path d="M4 17l8 4 8-4" />
-      </svg>
-    );
-  }
-
-  if (lower.includes('clarity')) {
-    return (
-      <span className="w-3.5 h-3.5 rounded-[2px] bg-[#22C55E] text-white text-[9px] font-bold flex items-center justify-center font-mono leading-none">
-        CL
-      </span>
-    );
-  }
-
-  return (
-    <span className="w-2 h-2 rounded-full bg-[#8B1E13] flex-shrink-0" />
-  );
 };
 
-export const Projects: React.FC<ProjectsProps> = ({ onOpenPreview }) => {
-  const [showAll, setShowAll] = useState(false);
-
-  // By default, display 3 cards matching mrbayo.dev; clicking "All projects >" reveals all
-  const displayedProjects = showAll ? projectsData : projectsData.slice(0, 3);
+export const Projects: React.FC<ProjectsProps> = ({ onOpenPreview, onOpenCode }) => {
+  const aelaProject = projectsData.find((p) => p.id === 'aela');
+  const primaryGridProjects = projectsData.filter(
+    (p) => p.id !== 'aela' && p.featured
+  );
+  const secondaryProjects = projectsData.filter(
+    (p) => p.id !== 'aela' && !p.featured
+  );
 
   return (
-    <section id="projects" className="bg-white text-[#111827] py-10 sm:py-12 lg:py-16 px-4 sm:px-6 lg:px-8 border-b border-gray-200">
+    <section
+      id="projects"
+      className="bg-white text-[#0F172A] py-14 sm:py-20 px-4 sm:px-6 lg:px-8 border-b border-slate-200"
+    >
       <div className="max-w-6xl mx-auto">
-        
-        {/* Clean Centered Section Heading (Matching "Things I have built") */}
-        <div className="text-center mb-6 sm:mb-8">
-          <h2 className="text-2xl sm:text-3xl lg:text-[34px] font-extrabold text-[#111827] tracking-tight">
-            Things I have built
+        <div className="max-w-2xl mb-10 sm:mb-12">
+          <p className="text-xs font-mono uppercase tracking-[0.14em] text-[#8B1E13] font-bold mb-2">
+            Selected Engineering Work
+          </p>
+          <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-[-0.02em] text-[#0F172A] mb-3">
+            Software systems built end to end
           </h2>
+          <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+            Focused on practical problem-solving across Python AI backends, full-stack TypeScript web applications, and smart-contract Web3 workflows. Work in progress is labeled explicitly.
+          </p>
         </div>
 
-        {/* 3-Column Responsive Grid matching mrbayo.dev */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7">
-          <AnimatePresence mode="popLayout">
-            {displayedProjects.map((project, idx) => (
-              <motion.div
-                key={project.id}
-                layout
-                initial={{ opacity: 0, y: 16 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.96 }}
-                transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-                className={`bg-white border border-gray-200 rounded-2xl overflow-hidden shadow-sm hover:shadow-lg transition-all duration-300 hover:-translate-y-1 flex flex-col group ${
-                  !showAll && idx === 2 ? 'md:col-span-2 lg:col-span-1' : ''
-                }`}
-              >
-                {/* Mockup Preview Image at the Top */}
-                <div
-                  onClick={() => onOpenPreview(project)}
-                  className="relative aspect-[16/10] overflow-hidden bg-gray-50 border-b border-gray-100 cursor-pointer"
-                >
-                  <img
-                    src={project.mockupImg}
-                    alt={project.title}
-                    className="w-full h-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
-                    loading="lazy"
-                  />
-                  <div className="absolute inset-0 bg-black/0 group-hover:bg-black/[0.02] transition-colors pointer-events-none" />
-                </div>
-
-                {/* Card Content Body */}
-                <div className="p-5 sm:p-6 flex flex-col justify-between flex-1">
-                  <div>
-                    {/* Project Title */}
-                    <h3
-                      onClick={() => onOpenPreview(project)}
-                      className="text-lg sm:text-xl font-bold text-[#111827] tracking-tight mb-1.5 group-hover:text-[#8B1E13] transition-colors cursor-pointer"
+        {/* Tier 1: Flagship Case Study — Aela Desktop AI Assistant */}
+        {aelaProject && (
+          <article className="mb-8 sm:mb-10 rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+            <div className="grid grid-cols-1 lg:grid-cols-12">
+              <div className="lg:col-span-7 min-w-0 p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 mb-4">
+                    <span className="px-2.5 py-1 rounded-md text-[11px] font-mono uppercase tracking-wider font-bold bg-[#0F172A] text-white">
+                      {aelaProject.badge}
+                    </span>
+                    <span
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold border ${getStatusBadgeClasses(
+                        aelaProject.status
+                      )}`}
                     >
-                      {project.title}
-                    </h3>
+                      {aelaProject.status}
+                    </span>
+                  </div>
 
-                    {/* Subtitle / Short Description */}
-                    <p className="text-xs sm:text-sm text-gray-600 leading-relaxed mb-4 line-clamp-2">
-                      {project.subtitle || project.summary}
-                    </p>
+                  <h3 className="text-2xl sm:text-3xl font-extrabold text-[#0F172A] tracking-tight mb-1.5">
+                    {aelaProject.title}
+                  </h3>
+                  <p className="text-sm sm:text-base font-medium text-[#8B1E13] mb-4">
+                    {aelaProject.subtitle}
+                  </p>
 
-                    {/* Tech Badges with Minimal Colored Icons */}
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1">
-                      {project.tech.slice(0, 4).map((t) => (
-                        <span key={t} className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700">
-                          {renderTechIcon(t)}
-                          <span>{t}</span>
-                        </span>
-                      ))}
+                  <p className="text-sm sm:text-[15px] text-slate-600 leading-relaxed mb-5">
+                    {aelaProject.summary}
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-white border border-slate-200/90 mb-5">
+                    <div>
+                      <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-semibold mb-1">
+                        Problem Solved
+                      </div>
+                      <p className="text-xs sm:text-[13px] text-slate-700 leading-relaxed">
+                        Reduces desktop context-switching by providing an always-available Windows 10/11 assistant with persistent session memory and system-tray workflows.
+                      </p>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-semibold mb-1">
+                        Engineering Contribution
+                      </div>
+                      <p className="text-xs sm:text-[13px] text-slate-700 leading-relaxed">
+                        Architected the Python/FastAPI backend orchestrator, persistent memory structure, Electron/React desktop shell, and isolated web assistant API.
+                      </p>
                     </div>
                   </div>
 
-                  {/* Card Bottom: Project Link aligned to the Right leading to GitHub profile */}
-                  <div className="flex items-center justify-end pt-4 mt-4 border-t border-gray-100">
-                    <a
-                      href={project.url.startsWith('http') ? project.url : `https://${project.url}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-[#8B1E13] hover:text-[#70160D] transition-colors group/link cursor-pointer"
-                    >
-                      <span>Open</span>
-                      <span className="text-base leading-none transition-transform duration-200 group-hover/link:translate-x-0.5">&rsaquo;</span>
-                    </a>
+                  <div className="flex flex-wrap gap-2 mb-6">
+                    {aelaProject.tech.map((tech) => (
+                      <span
+                        key={tech}
+                        className="px-2.5 py-1 rounded-md text-xs font-mono font-medium bg-white text-slate-700 border border-slate-200"
+                      >
+                        {tech}
+                      </span>
+                    ))}
                   </div>
                 </div>
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </div>
 
-        {/* Centered "All projects >" Action Link below the grid (shown when more than 3 projects exist) */}
-        {projectsData.length > 3 && (
-          <div className="flex justify-center mt-8 sm:mt-10">
-            <button
-              type="button"
-              onClick={() => setShowAll(!showAll)}
-              className="inline-flex items-center gap-1 text-sm sm:text-base font-semibold text-[#8B1E13] hover:text-[#70160D] transition-colors group cursor-pointer"
-            >
-              <span>{showAll ? 'Show fewer projects' : 'All projects'}</span>
-              <span className="text-lg leading-none transition-transform duration-200 group-hover:translate-x-0.5">&rsaquo;</span>
-            </button>
-          </div>
+                <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => onOpenPreview(aelaProject)}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold bg-[#8B1E13] text-white hover:bg-[#70160D] transition-colors cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4" />
+                    <span>Read Engineering Case Study</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenCode(aelaProject)}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold bg-white text-[#0F172A] border border-slate-300 hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    <Code2 className="w-4 h-4" />
+                    <span>Architecture Excerpt</span>
+                  </button>
+
+                  <a
+                    href={aelaProject.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2 py-1.5 text-xs sm:text-sm font-semibold text-slate-700 hover:text-[#0F172A] transition-colors sm:ml-auto"
+                  >
+                    <span>{aelaProject.repoLabel || 'GitHub'}</span>
+                    <ArrowUpRight className="w-4 h-4" />
+                  </a>
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 min-w-0 bg-slate-900 p-5 sm:p-6 flex flex-col justify-center border-t lg:border-t-0 lg:border-l border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => onOpenPreview(aelaProject)}
+                  className="group block w-full text-left rounded-xl overflow-hidden border border-slate-700/80 bg-slate-950 focus-visible:outline-white cursor-pointer"
+                  aria-label="Open Aela desktop assistant case study"
+                >
+                  <div className="aspect-[16/10] w-full overflow-hidden">
+                    <img
+                      src={aelaProject.mockupImg}
+                      alt="Aela desktop voice and assistant companion widget interface"
+                      width={800}
+                      height={500}
+                      loading="lazy"
+                      decoding="async"
+                      className="w-full h-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.02]"
+                    />
+                  </div>
+                </button>
+                {aelaProject.mockupCaption && (
+                  <p className="mt-3 text-[11px] font-mono text-slate-400 leading-relaxed">
+                    {aelaProject.mockupCaption}
+                  </p>
+                )}
+              </div>
+            </div>
+          </article>
         )}
 
+        {/* Tier 2: Featured Engineering Projects */}
+        <div
+          className={`grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-8 ${
+            secondaryProjects.length > 0 ? 'mb-8' : ''
+          }`}
+        >
+          {primaryGridProjects.map((project) => (
+            <article
+              key={project.id}
+              className="min-w-0 rounded-2xl border border-slate-200 bg-white overflow-hidden flex flex-col justify-between hover:border-slate-300 transition-colors"
+            >
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onOpenPreview(project)}
+                  className="group block w-full aspect-[16/10] overflow-hidden bg-slate-100 border-b border-slate-200 cursor-pointer"
+                  aria-label={`Inspect ${project.title} case study`}
+                >
+                  <img
+                    src={project.mockupImg}
+                    alt={`${project.title} — ${project.categoryLabel} preview`}
+                    width={1024}
+                    height={560}
+                    loading="lazy"
+                    decoding="async"
+                    className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
+                  />
+                </button>
+
+                <div className="p-6 sm:p-7">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <span className="text-[11px] font-mono uppercase tracking-wider font-semibold text-slate-500">
+                      {project.categoryLabel}
+                    </span>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold border ${getStatusBadgeClasses(
+                        project.status
+                      )}`}
+                    >
+                      {project.status}
+                    </span>
+                  </div>
+
+                  <h3 className="text-xl sm:text-2xl font-bold text-[#0F172A] tracking-tight mb-1.5">
+                    {project.title}
+                  </h3>
+                  <p className="text-xs sm:text-sm font-medium text-[#8B1E13] mb-3">
+                    {project.subtitle}
+                  </p>
+                  <p className="text-sm text-slate-600 leading-relaxed mb-4">
+                    {project.summary}
+                  </p>
+
+                  <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 mb-4">
+                    <div>
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-semibold mb-0.5">
+                        Problem Solved
+                      </div>
+                      <p className="text-xs sm:text-[13px] text-slate-700 leading-relaxed">
+                        {project.caseStudy.problem}
+                      </p>
+                    </div>
+                    <div className="pt-2.5 border-t border-slate-200/80">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-semibold mb-0.5">
+                        My Contribution
+                      </div>
+                      <p className="text-xs sm:text-[13px] text-slate-700 leading-relaxed">
+                        {project.caseStudy.contribution}
+                      </p>
+                    </div>
+                  </div>
+
+                  <ul className="space-y-1.5 mb-5">
+                    {project.features.slice(0, 2).map((feature, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-start gap-2 text-xs text-slate-600 leading-relaxed"
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-[#8B1E13] mt-1.5 flex-shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>{feature}</span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {project.tech.map((t) => (
+                      <span
+                        key={t}
+                        className="px-2.5 py-1 rounded-md text-xs font-mono font-medium bg-slate-100 text-slate-700"
+                      >
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-6 sm:px-7 py-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenPreview(project)}
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#8B1E13] hover:text-[#70160D] transition-colors cursor-pointer"
+                  >
+                    <span>Case Study</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-slate-300" aria-hidden="true">|</span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenCode(project)}
+                    className="text-xs sm:text-sm font-medium text-slate-600 hover:text-[#0F172A] transition-colors cursor-pointer"
+                  >
+                    Architecture
+                  </button>
+                </div>
+
+                <a
+                  href={project.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-slate-700 hover:text-[#0F172A] transition-colors"
+                >
+                  <span>{project.repoLabel || 'GitHub'}</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </article>
+          ))}
+        </div>
+
+        {/* Tier 3: Production Platform Architecture Highlight */}
+        {secondaryProjects.map((project) => (
+          <article
+            key={project.id}
+            className="rounded-2xl border border-slate-200 bg-slate-50/60 p-6 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-6"
+          >
+            <div className="max-w-3xl">
+              <div className="flex flex-wrap items-center gap-2 mb-2.5">
+                <span className="text-[11px] font-mono uppercase tracking-wider font-semibold text-slate-500">
+                  {project.categoryLabel}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border ${getStatusBadgeClasses(
+                    project.status
+                  )}`}
+                >
+                  {project.status}
+                </span>
+              </div>
+
+              <h3 className="text-lg sm:text-xl font-bold text-[#0F172A] tracking-tight mb-1.5">
+                {project.title}
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed mb-4">
+                {project.summary}
+              </p>
+
+              <div className="flex flex-wrap gap-1.5">
+                {project.tech.map((t) => (
+                  <span
+                    key={t}
+                    className="px-2.5 py-1 rounded-md text-xs font-mono font-medium bg-white text-slate-700 border border-slate-200"
+                  >
+                    {t}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap lg:flex-col items-stretch lg:items-end gap-2.5 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => onOpenPreview(project)}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-white text-[#0F172A] border border-slate-300 hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                <span>Inspect Architecture</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="flex items-center gap-4 px-1 text-xs sm:text-sm font-semibold">
+                {project.liveUrl && (
+                  <a
+                    href={project.liveUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[#8B1E13] hover:text-[#70160D] transition-colors"
+                  >
+                    <span>{project.liveLabel || 'Live Site'}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </a>
+                )}
+                <a
+                  href={project.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-slate-700 hover:text-[#0F172A] transition-colors"
+                >
+                  <span>{project.repoLabel || 'Repository'}</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+          </article>
+        ))}
       </div>
     </section>
   );

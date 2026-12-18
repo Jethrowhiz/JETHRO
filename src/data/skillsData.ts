@@ -2,22 +2,62 @@ import { SkillCategory } from '../types';
 
 export const skillsData: SkillCategory[] = [
   {
-    title: 'Frontend Core',
-    subtitle: 'Interfaces & Styling',
-    skills: ['HTML5', 'CSS3', 'JavaScript (ES6+)', 'TypeScript', 'React', 'Next.js', 'Tailwind CSS', 'Responsive Design'],
-    highlightSkills: ['TypeScript', 'React', 'Next.js']
+    title: 'Frontend Engineering',
+    subtitle: 'Software — UI & Client Architecture',
+    skills: [
+      'React',
+      'TypeScript',
+      'JavaScript (ES6+)',
+      'HTML5',
+      'CSS3',
+      'Tailwind CSS',
+      'Responsive Design',
+    ],
   },
   {
-    title: 'Web Applications',
-    subtitle: 'Backbone & State',
-    skills: ['Node.js', 'RESTful APIs', 'State Management', 'Zustand', 'Git & GitHub', 'Performance Audit', 'WebSockets'],
-    highlightSkills: ['Node.js', 'Git & GitHub']
+    title: 'Backend Engineering',
+    subtitle: 'Software — APIs & Server Logic',
+    skills: [
+      'Node.js',
+      'Python',
+      'FastAPI',
+      'REST APIs',
+      'Serverless Functions',
+      'WebSockets',
+    ],
   },
   {
-    title: 'Web3 & Decentralized',
-    subtitle: 'Smart Contracts & DApps',
-    skills: ['Solidity', 'Ethers.js', 'Wagmi', 'Viem', 'Smart Contracts', 'Wallet Integration', 'EVM Ecosystem'],
-    highlightSkills: ['Solidity', 'Ethers.js']
-  }
+    title: 'Database & Infrastructure',
+    subtitle: 'Software — Data, Auth & Security',
+    skills: [
+      'PostgreSQL',
+      'Supabase',
+      'Database Design',
+      'Row-Level Security',
+      'Authentication',
+    ],
+  },
+  {
+    title: 'Web3 Development',
+    subtitle: 'Web3 — Smart Contracts & Protocols',
+    skills: [
+      'Solidity',
+      'Clarity',
+      'Stacks Blockchain',
+      'Smart Contracts',
+      'Blockchain Integration',
+      'Wallet Integration',
+    ],
+  },
+  {
+    title: 'Development Tools',
+    subtitle: 'Software — Version Control, Testing & Deployment',
+    skills: [
+      'Git',
+      'GitHub',
+      'Vite',
+      'Vitest',
+      'Vercel',
+    ],
+  },
 ];
-

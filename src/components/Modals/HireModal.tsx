@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, Check, Loader2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Loader2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface HireModalProps {
@@ -8,8 +8,7 @@ interface HireModalProps {
   onSuccess: (name: string, reachChannel?: string) => void;
 }
 
-type ProjectType = 'Mobile app' | 'Web app' | 'AI system' | 'Other';
-type ReachMethod = 'WhatsApp' | 'Email' | 'Phone call';
+type ProjectType = 'Web Application' | 'Frontend Engineering' | 'AI System' | 'Web3 / Smart Contracts';
 
 interface ProjectOption {
   type: ProjectType;
@@ -18,307 +17,270 @@ interface ProjectOption {
 }
 
 const projectOptions: ProjectOption[] = [
-  { type: 'Mobile app', title: 'Mobile app', subtitle: 'iOS or Android app' },
-  { type: 'Web app', title: 'Web app', subtitle: 'Website or web platform' },
-  { type: 'AI system', title: 'AI system', subtitle: 'Chatbot, automation, AI tool' },
-  { type: 'Other', title: 'Other', subtitle: 'Something different' },
+  { type: 'Web Application', title: 'Full-Stack Web App', subtitle: 'React, APIs, database & auth' },
+  { type: 'Frontend Engineering', title: 'Frontend Engineering', subtitle: 'TypeScript UI systems & speed' },
+  { type: 'AI System', title: 'AI-Powered Feature', subtitle: 'LLM workflows & automation' },
+  { type: 'Web3 / Smart Contracts', title: 'Web3 Protocol', subtitle: 'Wallets, Solidity or Clarity' },
 ];
 
 export const HireModal: React.FC<HireModalProps> = ({ isOpen, onClose, onSuccess }) => {
-  const [projectType, setProjectType] = useState<ProjectType>('Web app');
+  const [projectType, setProjectType] = useState<ProjectType>('Web Application');
   const [description, setDescription] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [sameNumberOnWhatsApp, setSameNumberOnWhatsApp] = useState(true);
-  const [reachMethod, setReachMethod] = useState<ReachMethod>('WhatsApp');
+  const [honeypot, setHoneypot] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMsg('');
 
-    if (!name.trim()) {
-      setErrorMsg('Please enter your name.');
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+    const trimmedDesc = description.trim();
+
+    if (trimmedName.length < 2) {
+      setErrorMsg('Please enter your name (at least 2 characters).');
       return;
     }
 
-    if (reachMethod === 'Email' && !email.trim()) {
-      setErrorMsg('Please enter your email address.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMsg('Please enter a valid email address.');
       return;
     }
 
-    if (!email.trim() && !phone.trim()) {
-      setErrorMsg('Please provide either an email or phone number.');
+    if (trimmedDesc.length < 10) {
+      setErrorMsg('Please include a brief project summary (at least 10 characters).');
       return;
     }
 
     setIsSubmitting(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 15_000);
 
-    setTimeout(() => {
+    try {
+      const response = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmedName,
+          email: trimmedEmail,
+          subject: projectType,
+          message: trimmedDesc,
+          ...(honeypot ? { website: honeypot } : {}),
+        }),
+        signal: controller.signal,
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        delivered?: boolean;
+        error?: string;
+      };
+
+      if (response.ok && payload.delivered) {
+        onClose();
+        onSuccess(trimmedName, 'Email');
+        setName('');
+        setEmail('');
+        setDescription('');
+        return;
+      }
+
+      setErrorMsg(
+        payload.error || 'Could not send inquiry right now. Please try again in a moment.'
+      );
+    } catch {
+      setErrorMsg('Network error while sending inquiry. Please check your connection and try again.');
+    } finally {
+      window.clearTimeout(timeoutId);
       setIsSubmitting(false);
-      onSuccess(name, reachMethod);
-      onClose();
-
-      // If Email preferred, directly open default email client addressed to Jethro
-      if (reachMethod === 'Email') {
-        const subject = encodeURIComponent(`Project Inquiry: ${projectType} from ${name}`);
-        const body = encodeURIComponent(
-          `Hi Jethro,\n\n` +
-          `I would like to discuss a project with you:\n\n` +
-          `• Name: ${name}\n` +
-          `• Project Type: ${projectType}\n` +
-          (email ? `• Client Email: ${email}\n` : '') +
-          (phone ? `• Client Phone: ${phone}\n` : '') +
-          `\nProject Description:\n${description || 'N/A'}\n\n` +
-          `Best regards,\n${name}`
-        );
-        window.location.href = `mailto:jethrosamson13@gmail.com?subject=${subject}&body=${body}`;
-      }
-      // If WhatsApp preferred, automatically send to WhatsApp without opening a new tab/page
-      else if (reachMethod === 'WhatsApp') {
-        const text = encodeURIComponent(
-          `Hi Jethro, my name is ${name}. I would like to discuss a project:\n` +
-          `• Project Type: ${projectType}\n` +
-          (phone ? `• Phone: ${phone}\n` : '') +
-          (email ? `• Email: ${email}\n` : '') +
-          (description ? `• Details: ${description}` : '')
-        );
-
-        const isMobile =
-          typeof navigator !== 'undefined' &&
-          /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-        const waProtocol = `whatsapp://send?phone=2349124294337&text=${text}`;
-        const waWeb = `https://api.whatsapp.com/send?phone=2349124294337&text=${text}`;
-
-        if (isMobile) {
-          // On mobile, automatically opens the WhatsApp app directly
-          window.location.href = waProtocol;
-        } else {
-          // On desktop, trigger WhatsApp app directly without new page; fallback in-place
-          window.location.href = waProtocol;
-          setTimeout(() => {
-            if (document.hasFocus()) {
-              window.location.href = waWeb;
-            }
-          }, 1200);
-        }
-      }
-
-      // Reset fields
-      setName('');
-      setEmail('');
-      setPhone('');
-      setDescription('');
-    }, 700);
+    }
   };
 
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-          {/* Dimmed backdrop */}
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="hire-modal-title"
+        >
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]"
           />
 
-          {/* Modal Container */}
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 16 }}
+            initial={{ opacity: 0, scale: 0.97, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 16 }}
-            transition={{ type: 'spring', damping: 28, stiffness: 320 }}
-            className="relative z-10 w-full max-w-4xl bg-white rounded-3xl p-6 sm:p-8 md:p-10 shadow-2xl my-auto max-h-[92vh] overflow-y-auto border border-gray-100"
+            exit={{ opacity: 0, scale: 0.97, y: 12 }}
+            transition={{ duration: 0.2 }}
+            className="relative z-10 w-full max-w-3xl bg-white rounded-2xl p-6 sm:p-8 shadow-2xl my-auto max-h-[92vh] overflow-y-auto border border-slate-200"
           >
-            {/* Modal Header */}
-            <div className="flex items-start justify-between pb-4 sm:pb-6">
-              <h2 className="text-2xl sm:text-3xl font-bold text-[#111827] tracking-tight">
-                Tell me about your project
-              </h2>
+            <div className="flex items-start justify-between pb-4 mb-5 border-b border-slate-200">
+              <div>
+                <h2
+                  id="hire-modal-title"
+                  className="text-xl sm:text-2xl font-extrabold text-[#0F172A] tracking-tight"
+                >
+                  Start a project conversation
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                  Send scope details directly to jethrosamson13@gmail.com
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1.5 sm:p-2 -mr-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors cursor-pointer"
-                aria-label="Close dialog"
+                className="p-2 text-slate-400 hover:text-[#0F172A] hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                aria-label="Close inquiry dialog"
               >
-                <X className="w-5 h-5 sm:w-6 sm:h-6" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Form */}
-            <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-8 items-start">
-              
-              {/* LEFT COLUMN: Project Type & Description */}
-              <div className="flex flex-col gap-4">
-                <div>
-                  <label className="block text-xs sm:text-sm text-gray-500 font-normal mb-2">
-                    What should I build?
-                  </label>
+            <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-6" noValidate>
+              <input
+                type="text"
+                name="website"
+                value={honeypot}
+                onChange={(e) => setHoneypot(e.target.value)}
+                tabIndex={-1}
+                autoComplete="off"
+                aria-hidden="true"
+                className="hidden"
+              />
 
-                  {/* Radio Group inside light grey box */}
-                  <div className="bg-[#F3F4F6] rounded-2xl overflow-hidden divide-y divide-gray-200/70 border border-gray-100">
+              <div className="space-y-4">
+                <div>
+                  <span className="block text-xs font-semibold text-slate-700 mb-2">
+                    Focus area
+                  </span>
+                  <div className="space-y-2" role="radiogroup" aria-label="Focus area">
                     {projectOptions.map((opt) => {
                       const isSelected = projectType === opt.type;
                       return (
-                        <div
+                        <button
                           key={opt.type}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
                           onClick={() => setProjectType(opt.type)}
-                          className="flex items-center gap-3.5 px-4 py-3 sm:py-3.5 hover:bg-gray-200/50 cursor-pointer transition-colors select-none"
+                          className={`w-full text-left flex items-center gap-3 px-3.5 py-2.5 rounded-xl border transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#FDF2F1] border-[#8B1E13]/30 text-[#0F172A]'
+                              : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
+                          }`}
                         >
-                          {/* Circular Radio Indicator */}
-                          <div
-                            className={`w-4 h-4 rounded-full flex items-center justify-center flex-shrink-0 transition-all ${
-                              isSelected
-                                ? 'border-2 border-[#70160D] bg-white'
-                                : 'border-2 border-gray-400 bg-transparent'
+                          <span
+                            className={`w-4 h-4 rounded-full flex items-center justify-center flex-shrink-0 border ${
+                              isSelected ? 'border-[#8B1E13] bg-white' : 'border-slate-400'
                             }`}
                           >
-                            {isSelected && (
-                              <div className="w-2 h-2 rounded-full bg-[#70160D]" />
-                            )}
-                          </div>
-
-                          <div className="flex flex-col">
-                            <span className="text-sm sm:text-base font-bold text-[#111827] leading-tight">
+                            {isSelected && <span className="w-2 h-2 rounded-full bg-[#8B1E13]" />}
+                          </span>
+                          <span>
+                            <span className="block text-sm font-semibold text-[#0F172A]">
                               {opt.title}
                             </span>
-                            <span className="text-xs text-gray-500 leading-tight mt-0.5">
-                              {opt.subtitle}
-                            </span>
-                          </div>
-                        </div>
+                            <span className="block text-xs text-slate-500">{opt.subtitle}</span>
+                          </span>
+                        </button>
                       );
                     })}
                   </div>
                 </div>
-
-                {/* Textarea: Describe the project */}
-                <div className="bg-[#F3F4F6] rounded-2xl p-4 border border-gray-100 flex flex-col justify-between min-h-[160px] sm:min-h-[180px]">
-                  <textarea
-                    rows={4}
-                    maxLength={2000}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Describe the project"
-                    className="w-full bg-transparent resize-none text-sm sm:text-base text-gray-800 placeholder-gray-400 focus:outline-none flex-1 leading-relaxed"
-                  />
-                  <div className="text-right text-xs text-gray-400 pt-2 select-none">
-                    {description.length}/2000
-                  </div>
-                </div>
               </div>
 
-              {/* RIGHT COLUMN: Contact Details & Submit */}
-              <div className="flex flex-col justify-between h-full gap-4">
-                <div className="flex flex-col gap-3">
-                  {/* Your name */}
-                  <input
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Your name"
-                    className="w-full bg-[#F3F4F6] rounded-xl px-4 py-3 sm:py-3.5 text-sm sm:text-base text-gray-800 placeholder-gray-400 border border-gray-100 focus:outline-none focus:ring-1 focus:ring-gray-300 transition-all"
-                  />
-
-                  {/* Email */}
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Email"
-                    className="w-full bg-[#F3F4F6] rounded-xl px-4 py-3 sm:py-3.5 text-sm sm:text-base text-gray-800 placeholder-gray-400 border border-gray-100 focus:outline-none focus:ring-1 focus:ring-gray-300 transition-all"
-                  />
-
-                  {/* Phone */}
-                  <input
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="Phone, e.g. +234 801 234 5678"
-                    className="w-full bg-[#F3F4F6] rounded-xl px-4 py-3 sm:py-3.5 text-sm sm:text-base text-gray-800 placeholder-gray-400 border border-gray-100 focus:outline-none focus:ring-1 focus:ring-gray-300 transition-all"
-                  />
-
-                  {/* Same number on WhatsApp checkbox */}
-                  <div
-                    onClick={() => setSameNumberOnWhatsApp(!sameNumberOnWhatsApp)}
-                    className="flex items-center gap-2.5 pt-1 cursor-pointer select-none"
-                  >
-                    <div
-                      className={`w-4 h-4 rounded-[4px] flex items-center justify-center transition-colors ${
-                        sameNumberOnWhatsApp
-                          ? 'bg-[#111827] text-white'
-                          : 'border border-gray-400 bg-white'
-                      }`}
-                    >
-                      {sameNumberOnWhatsApp && (
-                        <Check className="w-3 h-3 stroke-[3]" />
-                      )}
-                    </div>
-                    <span className="text-xs sm:text-sm text-gray-800 font-medium">
-                      Same number on WhatsApp
-                    </span>
-                  </div>
-
-                  {/* How should I reach you? */}
-                  <div className="pt-2">
-                    <label className="block text-xs sm:text-sm text-gray-500 font-normal mb-2">
-                      How should I reach you?
+              <div className="space-y-3.5 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div>
+                    <label htmlFor="hire-name" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Name
                     </label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {(['WhatsApp', 'Email', 'Phone call'] as ReachMethod[]).map((method) => {
-                        const isSelected = reachMethod === method;
-                        return (
-                          <button
-                            key={method}
-                            type="button"
-                            onClick={() => setReachMethod(method)}
-                            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs sm:text-sm transition-all cursor-pointer ${
-                              isSelected
-                                ? 'bg-[#FBEAE9] text-[#70160D] font-medium border border-transparent'
-                                : 'bg-[#F3F4F6] text-gray-700 font-normal hover:bg-gray-200/70 border border-transparent'
-                            }`}
-                          >
-                            {isSelected && <Check className="w-3.5 h-3.5 text-[#70160D] stroke-[2.5]" />}
-                            <span>{method}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <input
+                      id="hire-name"
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Your name"
+                      className="w-full bg-slate-50 rounded-lg px-3.5 py-2.5 text-sm text-[#0F172A] placeholder-slate-400 border border-slate-200 focus:bg-white focus:border-[#8B1E13] focus:outline-none"
+                    />
                   </div>
 
-                  {/* Error Notification */}
+                  <div>
+                    <label htmlFor="hire-email" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Email
+                    </label>
+                    <input
+                      id="hire-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@company.com"
+                      className="w-full bg-slate-50 rounded-lg px-3.5 py-2.5 text-sm text-[#0F172A] placeholder-slate-400 border border-slate-200 focus:bg-white focus:border-[#8B1E13] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="hire-desc" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Project details
+                    </label>
+                    <textarea
+                      id="hire-desc"
+                      rows={4}
+                      required
+                      maxLength={2000}
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="Goals, scope, or engineering role details..."
+                      className="w-full bg-slate-50 rounded-lg px-3.5 py-2.5 text-sm text-[#0F172A] placeholder-slate-400 border border-slate-200 focus:bg-white focus:border-[#8B1E13] focus:outline-none resize-none"
+                    />
+                  </div>
+
                   {errorMsg && (
-                    <div className="text-xs text-red-600 font-medium pt-1">
+                    <p role="alert" className="text-xs text-[#8B1E13] font-medium">
                       {errorMsg}
-                    </div>
+                    </p>
                   )}
                 </div>
 
-                {/* Send request Button */}
-                <div className="pt-4 sm:pt-6">
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="w-full py-3.5 sm:py-4 rounded-xl sm:rounded-2xl font-semibold text-white bg-[#70160D] hover:bg-[#59120A] active:scale-[0.99] shadow-sm hover:shadow transition-all duration-200 cursor-pointer text-center text-sm sm:text-base flex items-center justify-center gap-2 disabled:opacity-70"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Sending request...</span>
-                      </>
-                    ) : (
-                      <span>Send request</span>
-                    )}
-                  </button>
-                </div>
-
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full py-3 px-5 rounded-lg font-semibold text-sm text-white bg-[#8B1E13] hover:bg-[#70160D] disabled:opacity-60 transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Sending message...</span>
+                    </>
+                  ) : (
+                    <span>Send Message</span>
+                  )}
+                </button>
               </div>
-
             </form>
           </motion.div>
         </div>
@@ -326,4 +288,3 @@ export const HireModal: React.FC<HireModalProps> = ({ isOpen, onClose, onSuccess
     </AnimatePresence>
   );
 };
-

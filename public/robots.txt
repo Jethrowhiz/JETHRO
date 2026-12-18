@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://jethrosamson.vercel.app/sitemap.xml
+

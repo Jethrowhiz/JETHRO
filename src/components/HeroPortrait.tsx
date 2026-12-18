@@ -4,20 +4,26 @@ import { motion } from 'framer-motion';
 export const HeroPortrait: React.FC = () => {
   return (
     <motion.div
-      initial={{ opacity: 0, scale: 0.95 }}
+      initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: 1 }}
-      transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-      className="relative flex items-center justify-center"
+      transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+      className="w-56 sm:w-64 md:w-72 lg:w-[340px] flex-shrink-0"
     >
-      {/* Clean Circular Portrait Container with Studio Grey Background */}
-      <div className="relative w-48 h-48 sm:w-56 sm:h-56 md:w-64 md:h-64 lg:w-[300px] lg:h-[300px] xl:w-[330px] xl:h-[330px] rounded-full overflow-hidden bg-[#F3F4F6] flex items-center justify-center flex-shrink-0 shadow-sm border border-gray-200/70">
+      <div className="aspect-square rounded-2xl overflow-hidden bg-[#F4F4F6] border border-slate-200 shadow-sm">
         <img
-          src="/assets/images/jethro-hero-grey.png"
-          alt="Jethro — Software Developer"
-          className="w-full h-full object-cover object-center filter saturate-[1.02] contrast-[1.02] transition-transform duration-500 hover:scale-105"
+          src="/assets/images/jethro-portrait.jpg"
+          alt="Portrait of Jethro Samson, Software Developer"
+          width={760}
+          height={760}
           loading="eager"
+          decoding="async"
+          className="w-full h-full object-cover object-top"
           onError={(e) => {
-            (e.currentTarget as HTMLImageElement).src = '/assets/images/avatar.png';
+            const img = e.currentTarget as HTMLImageElement;
+            if (!img.dataset.fallbackApplied) {
+              img.dataset.fallbackApplied = '1';
+              img.src = '/assets/images/jethro-hero-grey.png';
+            }
           }}
         />
       </div>

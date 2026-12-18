@@ -178,7 +178,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
               key={`link-${partKey++}`}
               type="button"
               onClick={() => handleActionTrigger({ label, kind: 'section', target: href })}
-              className="text-[#0071E3] hover:underline font-medium inline cursor-pointer"
+              className="text-[#8B1E13] hover:underline font-medium inline cursor-pointer"
             >
               {label}
             </button>
@@ -190,7 +190,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-[#0071E3] hover:underline font-medium inline-flex items-center gap-0.5"
+              className="text-[#8B1E13] hover:underline font-medium inline-flex items-center gap-0.5"
             >
               <span>{label}</span>
               <ArrowUpRight className="w-3 h-3 inline flex-shrink-0" />
@@ -209,7 +209,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
                 href={cleanUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[#0071E3] hover:underline font-medium break-all"
+                className="text-[#8B1E13] hover:underline font-medium break-all"
               >
                 {cleanUrl.replace(/^https?:\/\//, '')}
               </a>
@@ -221,7 +221,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
         }
       } else if (match[4]) {
         nodes.push(
-          <strong key={`bold-${partKey++}`} className="font-semibold text-[#111827]">
+          <strong key={`bold-${partKey++}`} className="font-semibold text-[#0F172A]">
             {match[4]}
           </strong>
         );
@@ -251,7 +251,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
           if (bulletMatch) {
             return (
               <div key={`li-${idx}`} className="flex items-start gap-2 pl-0.5">
-                <span className="mt-[7px] w-1 h-1 rounded-full bg-[#0071E3] flex-shrink-0" />
+                <span className="mt-[7px] w-1 h-1 rounded-full bg-[#8B1E13] flex-shrink-0" />
                 <span>{renderInlineContent(bulletMatch[1])}</span>
               </div>
             );
@@ -428,18 +428,18 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
             className="w-[calc(100vw-1.75rem)] sm:w-[392px] h-[min(76dvh,580px)] max-h-[calc(100dvh-5.25rem)] bg-white rounded-[22px] border border-black/[0.08] shadow-[0_20px_55px_-12px_rgba(15,23,42,0.18)] flex flex-col overflow-hidden"
           >
             {/* Apple-inspired Clean Header */}
-            <header className="px-4 py-3.5 border-b border-[#E5E7EB]/80 bg-white/95 flex items-center justify-between gap-3 flex-shrink-0">
+            <header className="px-4 py-3.5 border-b border-slate-200 bg-white flex items-center justify-between gap-3 flex-shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-full bg-[#EFF6FF] border border-[#0071E3]/15 text-[#0071E3] flex items-center justify-center flex-shrink-0">
+                <div className="w-8 h-8 rounded-full bg-[#FDF2F1] border border-[#8B1E13]/20 text-[#8B1E13] flex items-center justify-center flex-shrink-0">
                   <Sparkles className="w-4 h-4 stroke-[2]" />
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <h2 className="text-[14px] font-semibold text-[#111827] tracking-[-0.01em] leading-none">
+                    <h2 className="text-[14px] font-semibold text-[#0F172A] tracking-[-0.01em] leading-none">
                       Aela
                     </h2>
                     <span
-                      className="w-1.5 h-1.5 rounded-full bg-[#0071E3]/80 flex-shrink-0"
+                      className="w-1.5 h-1.5 rounded-full bg-emerald-600 flex-shrink-0"
                       title="Ready"
                     />
                   </div>
@@ -501,8 +501,8 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
                     <div
                       className={`max-w-[86%] text-[13.5px] px-3.5 py-2.5 ${
                         isUser
-                          ? 'bg-[#0071E3] text-white rounded-[18px] rounded-br-[5px] shadow-sm'
-                          : 'bg-[#F5F5F7] text-[#1D1D1F] rounded-[18px] rounded-bl-[5px] border border-black/[0.04]'
+                          ? 'bg-[#0F172A] text-white rounded-[18px] rounded-br-[5px] shadow-sm'
+                          : 'bg-slate-100 text-[#0F172A] rounded-[18px] rounded-bl-[5px] border border-slate-200/70'
                       }`}
                     >
                       {isUser ? (
@@ -521,7 +521,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
                             key={`${action.kind}-${action.target}`}
                             type="button"
                             onClick={() => handleActionTrigger(action)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] border border-[#0071E3]/15 transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] font-medium bg-[#FDF2F1] text-[#8B1E13] hover:bg-[#FADFD9] border border-[#8B1E13]/15 transition-colors cursor-pointer"
                           >
                             <span>{action.label}</span>
                             {action.kind === 'external' && (
@@ -547,7 +547,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
                         key={question}
                         type="button"
                         onClick={() => void submitPrompt(question)}
-                        className="text-left px-3 py-1.5 rounded-full text-[12px] font-medium bg-[#F5F5F7] hover:bg-[#E8F1FC] text-[#1D1D1F] hover:text-[#0071E3] border border-black/[0.06] hover:border-[#0071E3]/25 transition-colors cursor-pointer"
+                        className="text-left px-3 py-1.5 rounded-full text-[12px] font-medium bg-slate-100 hover:bg-[#FDF2F1] text-[#0F172A] hover:text-[#8B1E13] border border-slate-200 hover:border-[#8B1E13]/25 transition-colors cursor-pointer"
                       >
                         {question}
                       </button>
@@ -605,7 +605,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
                           target: 'hire-modal',
                         })
                       }
-                      className="px-2.5 py-1 rounded-full text-[11.5px] font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] transition-colors cursor-pointer"
+                      className="px-2.5 py-1 rounded-full text-[11.5px] font-medium bg-[#FDF2F1] text-[#8B1E13] hover:bg-[#FADFD9] transition-colors cursor-pointer"
                     >
                       Open Hire Me
                     </button>
@@ -644,7 +644,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
                 className="hidden"
               />
 
-              <div className="bg-white border border-black/[0.1] focus-within:border-[#0071E3] focus-within:ring-2 focus-within:ring-[#0071E3]/15 rounded-[18px] pl-3.5 pr-2 py-2 flex items-end gap-2 transition-all">
+              <div className="bg-white border border-slate-200 focus-within:border-[#8B1E13] focus-within:ring-2 focus-within:ring-[#8B1E13]/15 rounded-[18px] pl-3.5 pr-2 py-2 flex items-end gap-2 transition-all">
                 <textarea
                   ref={textareaRef}
                   rows={1}
@@ -655,7 +655,7 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
                   placeholder="Ask Aela about Jethro..."
                   aria-label="Message Aela"
                   disabled={isSending}
-                  className="flex-1 bg-transparent resize-none text-[13.5px] text-[#111827] placeholder-[#86868B] focus:outline-none max-h-[108px] leading-snug py-1 disabled:opacity-60"
+                  className="flex-1 bg-transparent resize-none text-[13.5px] text-[#0F172A] placeholder-slate-400 focus:outline-none max-h-[108px] leading-snug py-1 disabled:opacity-60"
                 />
 
                 <button
@@ -670,8 +670,8 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
                   }
                   className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 transition-all ${
                     inputValue.trim() && !isSending && cooldownSeconds <= 0
-                      ? 'bg-[#0071E3] hover:bg-[#0062C4] text-white cursor-pointer shadow-sm'
-                      : 'bg-[#E5E7EB] text-[#9CA3AF] cursor-not-allowed'
+                      ? 'bg-[#8B1E13] hover:bg-[#70160D] text-white cursor-pointer shadow-sm'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                   }`}
                 >
                   {isSending ? (
@@ -707,26 +707,26 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
               className="flex items-center gap-2 pr-1 cursor-pointer group"
               aria-label="Restore Aela chat"
             >
-              <span className="w-7 h-7 rounded-full bg-[#EFF6FF] border border-[#0071E3]/15 text-[#0071E3] flex items-center justify-center flex-shrink-0">
+              <span className="w-7 h-7 rounded-full bg-[#FDF2F1] border border-[#8B1E13]/20 text-[#8B1E13] flex items-center justify-center flex-shrink-0">
                 <Sparkles className="w-3.5 h-3.5 stroke-[2]" />
               </span>
               <div className="text-left">
-                <div className="text-[12.5px] font-semibold text-[#111827] leading-none group-hover:text-[#0071E3] transition-colors">
+                <div className="text-[12.5px] font-semibold text-[#0F172A] leading-none group-hover:text-[#8B1E13] transition-colors">
                   Aela
                 </div>
-                <div className="text-[10.5px] text-[#6B7280] leading-none mt-1">
+                <div className="text-[10.5px] text-slate-500 leading-none mt-1">
                   {userMessageCount > 0
                     ? `${userMessageCount} ${userMessageCount === 1 ? 'question' : 'questions'}`
                     : 'Minimized'}
                 </div>
               </div>
-              <Maximize2 className="w-3.5 h-3.5 text-[#6B7280] group-hover:text-[#111827] ml-1" />
+              <Maximize2 className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#0F172A] ml-1" />
             </button>
             <button
               type="button"
               onClick={handleCloseChat}
               aria-label="Close Aela assistant"
-              className="w-6 h-6 rounded-full text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] flex items-center justify-center transition-colors cursor-pointer"
+              className="w-6 h-6 rounded-full text-slate-500 hover:text-[#0F172A] hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -741,12 +741,12 @@ export const AelaChat: React.FC<AelaChatProps> = ({ onOpenHire }) => {
             transition={{ type: 'spring', damping: 26, stiffness: 320 }}
             onClick={() => setPanelMode('open')}
             aria-label="Open Aela AI assistant"
-            className="group bg-white/95 backdrop-blur-md hover:bg-white text-[#111827] rounded-full border border-black/[0.09] shadow-[0_10px_28px_-6px_rgba(15,23,42,0.18)] hover:shadow-[0_14px_34px_-6px_rgba(15,23,42,0.22)] hover:-translate-y-0.5 active:translate-y-0 pl-2 pr-4 py-2 inline-flex items-center gap-2.5 transition-all duration-200 cursor-pointer"
+            className="group bg-white/95 backdrop-blur-md hover:bg-white text-[#0F172A] rounded-full border border-slate-200 shadow-lg hover:shadow-xl hover:-translate-y-0.5 active:translate-y-0 pl-2 pr-4 py-2 inline-flex items-center gap-2.5 transition-all duration-200 cursor-pointer"
           >
-            <span className="w-7 h-7 rounded-full bg-[#0071E3] text-white flex items-center justify-center flex-shrink-0 transition-transform duration-200 group-hover:scale-105">
+            <span className="w-7 h-7 rounded-full bg-[#8B1E13] text-white flex items-center justify-center flex-shrink-0 transition-transform duration-200 group-hover:scale-105">
               <Sparkles className="w-3.5 h-3.5 stroke-[2]" />
             </span>
-            <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#111827]">
+            <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#0F172A]">
               Ask Aela
             </span>
           </motion.button>

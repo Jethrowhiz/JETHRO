@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Check, ArrowRight, ArrowUpRight } from 'lucide-react';
 import { Project } from '../../types';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -20,53 +20,75 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'preview' | 'code'>(initialTab);
 
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab, project?.id]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!project) return null;
 
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="project-modal-title"
+        >
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 bg-[#171310]/80 backdrop-blur-md"
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]"
           />
 
           <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 15 }}
+            initial={{ opacity: 0, scale: 0.97, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 15 }}
-            transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-            className="relative z-10 w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-[#FFF9EE] border border-[#E8DAC4] rounded-[24px] sm:rounded-[28px] p-5 sm:p-7 md:p-8 shadow-2xl"
+            exit={{ opacity: 0, scale: 0.97, y: 12 }}
+            transition={{ duration: 0.2 }}
+            className="relative z-10 w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl p-5 sm:p-7 md:p-8 shadow-2xl"
           >
-            {/* Top Bar with View Switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 sm:mb-6 border-b border-[#E8DAC4]">
+            {/* Top Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-slate-200">
               <div className="flex flex-wrap items-center gap-2.5">
-                <span className="px-3 py-1 rounded-full text-[11px] sm:text-xs font-bold uppercase bg-[#54230F]/10 text-[#54230F]">
-                  {project.badge}
+                <span className="px-2.5 py-1 rounded-md text-[11px] font-mono uppercase tracking-wider font-bold bg-[#FDF2F1] text-[#8B1E13] border border-[#8B1E13]/20">
+                  {project.status}
                 </span>
 
-                <div className="flex items-center p-1 rounded-full bg-[#E8DAC4]/50 text-xs font-semibold">
+                <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 text-xs font-semibold">
                   <button
                     type="button"
                     onClick={() => setActiveTab('preview')}
-                    className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
                       activeTab === 'preview'
-                        ? 'bg-[#54230F] text-[#FFF9EE]'
-                        : 'text-[#453A33] hover:text-[#171310]'
+                        ? 'bg-white text-[#0F172A] shadow-sm'
+                        : 'text-slate-600 hover:text-[#0F172A]'
                     }`}
                   >
-                    Interactive Preview
+                    Case Study
                   </button>
                   <button
                     type="button"
                     onClick={() => setActiveTab('code')}
-                    className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
                       activeTab === 'code'
-                        ? 'bg-[#54230F] text-[#FFF9EE]'
-                        : 'text-[#453A33] hover:text-[#171310]'
+                        ? 'bg-white text-[#0F172A] shadow-sm'
+                        : 'text-slate-600 hover:text-[#0F172A]'
                     }`}
                   >
                     Architecture Code
@@ -77,112 +99,245 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1.5 sm:p-2 rounded-full hover:bg-[#E8DAC4]/40 text-[#54230F] transition-colors cursor-pointer"
-                aria-label="Close dialog"
+                className="p-2 rounded-lg text-slate-500 hover:text-[#0F172A] hover:bg-slate-100 transition-colors cursor-pointer"
+                aria-label="Close project case study"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Modal Body */}
-            <div>
-              <h3 className="text-xl sm:text-2xl md:text-3xl font-black text-[#171310] tracking-tight mb-1">
-                {project.title}
-              </h3>
-              <p className="text-xs sm:text-sm font-medium text-[#C47A3E] mb-4 sm:mb-5">
-                {project.subtitle}
-              </p>
+            {/* Title */}
+            <h3
+              id="project-modal-title"
+              className="text-xl sm:text-2xl md:text-3xl font-extrabold text-[#0F172A] tracking-tight mb-1"
+            >
+              {project.title}
+            </h3>
+            <p className="text-xs sm:text-sm font-medium text-[#8B1E13] mb-5">
+              {project.subtitle}
+            </p>
 
-              {activeTab === 'preview' ? (
-                <div className="space-y-5 sm:space-y-6">
-                  <p className="text-sm sm:text-base text-[#453A33] leading-relaxed">
-                    {project.summary}
-                  </p>
+            {activeTab === 'preview' ? (
+              <div className="space-y-5">
+                <p className="text-sm sm:text-[15px] text-slate-600 leading-relaxed">
+                  {project.summary}
+                </p>
 
-                  {/* Key Metrics Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
-                    {project.metrics.map((m, idx) => (
-                      <div
-                        key={idx}
-                        className="p-2.5 sm:p-3 rounded-xl bg-[#F6EBD6]/60 border border-[#E8DAC4] text-center"
-                      >
-                        <div className="text-[10px] sm:text-[11px] uppercase tracking-wider text-[#7A695E] font-bold">
-                          {m.label}
-                        </div>
-                        <div className="text-xs sm:text-sm font-bold text-[#54230F] mt-1">
-                          {m.value}
-                        </div>
+                {/* Preview Screenshot */}
+                <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                  <div className="aspect-[16/9] w-full overflow-hidden">
+                    <img
+                      src={project.mockupImg}
+                      alt={`${project.title} visual preview`}
+                      className="w-full h-full object-cover object-center"
+                    />
+                  </div>
+                  {project.mockupCaption && (
+                    <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-[11px] font-mono text-slate-600">
+                      {project.mockupCaption}
+                    </div>
+                  )}
+                </div>
+
+                {/* Key Metadata */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {project.metrics.map((m, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3 rounded-xl bg-slate-50 border border-slate-200"
+                    >
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-semibold">
+                        {m.label}
                       </div>
-                    ))}
+                      <div className="text-xs sm:text-sm font-bold text-[#0F172A] mt-0.5">
+                        {m.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Problem & Contribution */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <h4 className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Problem Solved
+                    </h4>
+                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                      {project.caseStudy.problem}
+                    </p>
                   </div>
 
-                  {/* Features */}
-                  <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#E8DAC4]">
-                    <h4 className="text-xs font-mono font-bold uppercase text-[#54230F] mb-3">
-                      Key Technical Highlights
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <h4 className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Technical Contribution
                     </h4>
-                    <ul className="space-y-2 sm:space-y-2.5">
-                      {project.features.map((f, idx) => (
-                        <li key={idx} className="flex items-start gap-2.5 text-xs sm:text-sm text-[#453A33]">
-                          <Check className="w-4 h-4 text-[#C47A3E] flex-shrink-0 mt-0.5" />
-                          <span>{f}</span>
+                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                      {project.caseStudy.contribution}
+                    </p>
+                  </div>
+                </div>
+
+                {project.caseStudy.motivation && (
+                  <div className="p-4 rounded-xl bg-white border border-slate-200">
+                    <h4 className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Why I Built It
+                    </h4>
+                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                      {project.caseStudy.motivation}
+                    </p>
+                  </div>
+                )}
+
+                {/* Architecture Breakdown */}
+                {project.caseStudy.architecture && project.caseStudy.architecture.length > 0 && (
+                  <div className="p-4 sm:p-5 rounded-xl bg-white border border-slate-200">
+                    <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-[#8B1E13] mb-3">
+                      System Architecture
+                    </h4>
+                    <ul className="space-y-2">
+                      {project.caseStudy.architecture.map((item, idx) => (
+                        <li
+                          key={idx}
+                          className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 leading-relaxed"
+                        >
+                          <Check className="w-4 h-4 text-[#8B1E13] flex-shrink-0 mt-0.5" />
+                          <span>{item}</span>
                         </li>
                       ))}
                     </ul>
                   </div>
+                )}
 
-                  {/* Technologies */}
-                  <div>
-                    <div className="text-xs font-mono uppercase text-[#7A695E] mb-2">
-                      Technologies &amp; Libraries
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 sm:gap-2">
-                      {project.tech.map((t) => (
-                        <span
-                          key={t}
-                          className="px-2.5 py-1 rounded-full text-xs font-semibold bg-[#54230F]/10 text-[#54230F] border border-[#54230F]/20"
+                {/* Decisions */}
+                {project.caseStudy.decisions && project.caseStudy.decisions.length > 0 && (
+                  <div className="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200">
+                    <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-[#0F172A] mb-3">
+                      Engineering Decisions
+                    </h4>
+                    <ul className="space-y-2">
+                      {project.caseStudy.decisions.map((decision, idx) => (
+                        <li
+                          key={idx}
+                          className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 leading-relaxed"
                         >
-                          {t}
-                        </span>
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#8B1E13] mt-2 flex-shrink-0" />
+                          <span>{decision}</span>
+                        </li>
                       ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Challenges & Resolutions */}
+                {project.caseStudy.challenges && project.caseStudy.challenges.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-500">
+                      Challenges &amp; Solutions
+                    </h4>
+                    {project.caseStudy.challenges.map((entry, idx) => (
+                      <div
+                        key={idx}
+                        className="p-4 rounded-xl bg-white border border-slate-200 space-y-1.5"
+                      >
+                        <p className="text-xs sm:text-sm font-semibold text-[#0F172A]">
+                          Challenge: {entry.challenge}
+                        </p>
+                        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                          Approach: {entry.resolution}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Core Features */}
+                <div className="p-4 sm:p-5 rounded-xl bg-white border border-slate-200">
+                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-500 mb-3">
+                    Key Capabilities
+                  </h4>
+                  <ul className="space-y-2">
+                    {project.features.map((f, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700"
+                      >
+                        <Check className="w-4 h-4 text-[#8B1E13] flex-shrink-0 mt-0.5" />
+                        <span>{f}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {project.caseStudy.technicalInterest && (
+                  <div className="p-4 rounded-xl bg-[#FDF2F1]/70 border border-[#8B1E13]/15">
+                    <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#8B1E13] mb-1">
+                      Why It Matters Technically
                     </div>
+                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                      {project.caseStudy.technicalInterest}
+                    </p>
                   </div>
+                )}
+
+                {/* Stack */}
+                <div className="flex flex-wrap gap-1.5">
+                  {project.tech.map((t) => (
+                    <span
+                      key={t}
+                      className="px-2.5 py-1 rounded-md text-xs font-mono font-medium bg-slate-100 text-slate-800"
+                    >
+                      {t}
+                    </span>
+                  ))}
                 </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="text-xs font-mono text-[#7A695E]">
-                    Production Architecture Implementation (Excerpt)
-                  </div>
-                  <pre className="p-4 sm:p-5 rounded-2xl bg-[#171310] text-[#FFF9EE] font-mono text-xs overflow-x-auto leading-relaxed border border-white/10">
-                    <code>{project.codeSnippet}</code>
-                  </pre>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="text-xs font-mono text-slate-500">
+                  Illustrative Architecture Snippet ({project.categoryLabel})
                 </div>
-              )}
-            </div>
+                <pre className="p-4 sm:p-5 rounded-xl bg-[#0F172A] text-slate-100 font-mono text-xs overflow-x-auto leading-relaxed border border-slate-800">
+                  <code>{project.codeSnippet}</code>
+                </pre>
+              </div>
+            )}
 
             {/* Bottom Actions */}
-            <div className="pt-5 mt-5 sm:pt-6 sm:mt-6 border-t border-[#E8DAC4] flex flex-wrap items-center justify-between gap-3">
+            <div className="pt-5 mt-6 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={() => {
                   onClose();
                   onOpenHire?.();
                 }}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full text-xs sm:text-sm font-semibold bg-[#54230F] text-[#FFF9EE] hover:bg-[#713315] transition-all text-center cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-xs sm:text-sm font-semibold bg-[#8B1E13] text-white hover:bg-[#70160D] transition-colors cursor-pointer"
               >
-                <span>Inquire About Similar Architecture</span>
+                <span>Discuss Similar Work</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
 
-              <a
-                href={project.url.startsWith('http') ? project.url : `https://${project.url}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full sm:w-auto text-xs font-bold text-[#54230F] hover:underline flex items-center justify-center gap-1 py-1"
-              >
-                <span>View on GitHub</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </a>
+              <div className="flex items-center gap-4 w-full sm:w-auto justify-center sm:justify-end">
+                {project.liveUrl && (
+                  <a
+                    href={project.liveUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs sm:text-sm font-semibold text-[#8B1E13] hover:underline inline-flex items-center gap-1"
+                  >
+                    <span>{project.liveLabel || 'Live Site'}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </a>
+                )}
+                <a
+                  href={project.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs sm:text-sm font-semibold text-[#0F172A] hover:underline inline-flex items-center gap-1"
+                >
+                  <span>{project.repoLabel || 'View on GitHub'}</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+              </div>
             </div>
           </motion.div>
         </div>

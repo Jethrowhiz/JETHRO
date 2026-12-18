@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { Search } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { ArrowRight, BookOpen, Search } from 'lucide-react';
 import { ebooksData } from '../data/ebooksData';
 import { Ebook } from './Modals/EbookModal';
 
@@ -22,107 +21,132 @@ export const Ebooks: React.FC<EbooksProps> = ({ onOpenEbook }) => {
   });
 
   return (
-    <section id="ebooks" className="bg-white text-[#111827] py-10 sm:py-12 lg:py-16 px-4 sm:px-6 lg:px-8 border-b border-gray-200">
+    <section
+      id="ebooks"
+      className="bg-white text-[#0F172A] py-14 sm:py-20 px-4 sm:px-6 lg:px-8 border-b border-slate-200"
+    >
       <div className="max-w-6xl mx-auto">
-        
-        {/* Section Header: Title & Total Count on Left, Search Bar on Right */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8 sm:mb-10">
           <div>
-            <h2 className="text-2xl sm:text-3xl lg:text-[34px] font-extrabold text-[#111827] tracking-tight">
-              E-books
-            </h2>
-            <p className="text-xs sm:text-sm text-gray-500 font-normal mt-0.5">
-              {filteredEbooks.length} in total
+            <p className="text-xs font-mono uppercase tracking-[0.14em] text-[#8B1E13] font-bold mb-2">
+              Published E-Book
             </p>
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-[-0.02em] text-[#0F172A]">
+              Writing &amp; Publications
+            </h2>
           </div>
 
-          {/* Search Pill Input */}
-          <div className="relative self-start sm:self-auto">
-            <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search"
-              className="bg-gray-100/90 text-xs sm:text-sm text-gray-800 placeholder-gray-400 pl-9 pr-4 py-2 rounded-full focus:outline-none focus:ring-1 focus:ring-gray-300 w-48 sm:w-56 transition-all border border-transparent focus:border-gray-300"
-            />
-          </div>
-        </div>
-
-        {/* E-books Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7">
-          <AnimatePresence mode="popLayout">
-            {filteredEbooks.map((book) => (
-              <motion.div
-                key={book.id}
-                layout
-                initial={{ opacity: 0, y: 16 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.96 }}
-                transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-                className="bg-white border border-gray-200 rounded-2xl overflow-hidden shadow-sm hover:shadow-lg transition-all duration-300 hover:-translate-y-1 flex flex-col group"
-              >
-                {/* Book Cover Center Display */}
-                <div
-                  onClick={() => onOpenEbook(book)}
-                  className="py-8 sm:py-9 px-6 flex items-center justify-center bg-gray-50/50 border-b border-gray-100 cursor-pointer"
-                >
-                  <div className="w-[150px] sm:w-[165px] aspect-[2/3] rounded-[6px] overflow-hidden shadow-[0_12px_28px_-6px_rgba(0,0,0,0.32)] transition-transform duration-500 group-hover:scale-105 group-hover:shadow-[0_18px_36px_-6px_rgba(0,0,0,0.38)] bg-gray-900 border border-gray-900/10">
-                    <img
-                      src={book.coverImg}
-                      alt={book.title}
-                      className="w-full h-full object-cover"
-                      loading="lazy"
-                    />
-                  </div>
-                </div>
-
-                {/* Card Content Body */}
-                <div className="p-5 sm:p-6 flex flex-col justify-between flex-1">
-                  <div>
-                    {/* Book Title */}
-                    <h3
-                      onClick={() => onOpenEbook(book)}
-                      className="text-base sm:text-lg font-bold text-[#111827] tracking-tight mb-1 group-hover:text-[#8B1E13] transition-colors cursor-pointer"
-                    >
-                      {book.title}
-                    </h3>
-
-                    {/* Metadata: Pages & Readers count */}
-                    <p className="text-xs text-gray-500 leading-normal mb-4">
-                      {book.pages} pages · {book.readers} readers
-                    </p>
-                  </div>
-
-                  {/* Card Bottom: Price on Left, Action Link on Right */}
-                  <div className="flex items-center justify-between pt-4 mt-2 border-t border-gray-100">
-                    <span className="text-base sm:text-lg font-extrabold text-[#111827]">
-                      {book.price}
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() => onOpenEbook(book)}
-                      className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-[#8B1E13] hover:text-[#70160D] transition-colors group/link cursor-pointer"
-                    >
-                      <span>Get the e-book</span>
-                      <span className="text-base leading-none transition-transform duration-200 group-hover/link:translate-x-0.5">&rsaquo;</span>
-                    </button>
-                  </div>
-                </div>
-              </motion.div>
-            ))}
-          </AnimatePresence>
-
-          {filteredEbooks.length === 0 && (
-            <div className="col-span-full py-12 text-center text-sm text-gray-500">
-              No e-books found matching &quot;{searchQuery}&quot;.
+          {ebooksData.length > 1 && (
+            <div className="relative self-start sm:self-auto">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search publications"
+                aria-label="Search e-books"
+                className="bg-slate-50 text-xs sm:text-sm text-slate-800 placeholder-slate-400 pl-9 pr-4 py-2 rounded-lg border border-slate-200 focus:bg-white focus:border-[#8B1E13] focus:outline-none w-52 sm:w-60 transition-colors"
+              />
             </div>
           )}
         </div>
 
+        <div className="space-y-6">
+          {filteredEbooks.map((book) => (
+            <article
+              key={book.id}
+              className="rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden"
+            >
+              <div className="grid grid-cols-1 md:grid-cols-12 items-center">
+                <div className="md:col-span-4 lg:col-span-3 p-6 sm:p-8 flex items-center justify-center bg-white border-b md:border-b-0 md:border-r border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => onOpenEbook(book)}
+                    aria-label={`Open ${book.title} checkout and details`}
+                    className="group w-40 sm:w-44 aspect-[2/3] rounded-md overflow-hidden border border-slate-200 shadow-md cursor-pointer focus-visible:outline-[#8B1E13]"
+                  >
+                    <img
+                      src={book.coverImg}
+                      alt={`${book.title} e-book cover`}
+                      width={320}
+                      height={480}
+                      loading="lazy"
+                      decoding="async"
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
+                  </button>
+                </div>
+
+                <div className="md:col-span-8 lg:col-span-9 p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 mb-3 text-xs font-mono text-slate-600">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#8B1E13]">
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>Digital Edition</span>
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">/</span>
+                      <span>{book.pages} pages</span>
+                      <span className="text-slate-300" aria-hidden="true">/</span>
+                      <span>{book.format || 'PDF Format'}</span>
+                    </div>
+
+                    <h3 className="text-xl sm:text-2xl font-extrabold text-[#0F172A] tracking-tight mb-1">
+                      {book.title}
+                    </h3>
+                    <p className="text-xs sm:text-sm font-medium text-slate-500 mb-3">
+                      {book.subtitle}
+                    </p>
+                    <p className="text-sm sm:text-[15px] text-slate-600 leading-relaxed max-w-2xl mb-5">
+                      {book.synopsis}
+                    </p>
+
+                    <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-6">
+                      {book.keyTopics.map((topic, idx) => (
+                        <li
+                          key={idx}
+                          className="flex items-start gap-2 text-xs sm:text-[13px] text-slate-700"
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-[#8B1E13] mt-1.5 flex-shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{topic}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <span className="block text-[11px] font-mono uppercase tracking-wider text-slate-500">
+                        Price
+                      </span>
+                      <span className="text-xl font-extrabold text-[#0F172A] tabular-nums">
+                        {book.price}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenEbook(book)}
+                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-[#8B1E13] text-white hover:bg-[#70160D] transition-colors cursor-pointer"
+                    >
+                      <span>Get the E-book</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          ))}
+
+          {filteredEbooks.length === 0 && (
+            <div className="py-12 text-center text-sm text-slate-500 border border-slate-200 rounded-xl">
+              No e-books found matching &quot;{searchQuery}&quot;.
+            </div>
+          )}
+        </div>
       </div>
     </section>
   );
 };
-

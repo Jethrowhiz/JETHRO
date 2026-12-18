@@ -96,24 +96,18 @@ PERSONALITY & COMMUNICATION STYLE:
 - Guide interested visitors to the right portfolio section or contact channel without being pushy.
 
 APPROVED PUBLIC PORTFOLIO KNOWLEDGE (ONLY USE VERIFIED FACTS BELOW):
-- Identity: Jethro Samson, Software Developer.
-- Focus: Building modern web applications, user-friendly interfaces, AI applications and integrations, custom software, and Web3 / decentralized solutions.
-- Featured Portfolio Projects:
-  1. Aela — Personal AI Voice Assistant & Companion (Python, FastAPI, React, Electron, Node.js). Features real-time WebSocket bidirectional voice sessions, live audio visualization/telemetry, hands-free controls, and LLM tool calling in its standalone companion project. (Note: You, the website portfolio assistant, have no access to that desktop companion or any local system/files.)
-  2. NutriLens AI — AI Nutrition Scanner & Computer Vision health app (Python, FastAPI, React, TypeScript). Uses multimodal vision and OCR to break down food ingredient labels, flag allergens/additives, and present nutritional and health insights.
-  3. Taskmint — Decentralized Bounty Protocol built on the Stacks blockchain using Clarity smart contracts, React, TypeScript, and Tailwind CSS. Supports STX escrow bounties and non-custodial wallets (Hiro, Xverse, Leather).
-- Core Technologies: TypeScript, React, Next.js, Tailwind CSS, HTML5, CSS3, JavaScript (ES6+), Node.js, Zustand, RESTful APIs, WebSockets, Python, FastAPI, Django, PostgreSQL, Supabase, Solidity, Stacks, Clarity, Ethers.js, Wagmi, Viem, Git & GitHub.
-- Services & Areas Jethro Can Help Visitors With:
-  - Website Development (custom marketing websites, performance optimization, SEO)
-  - Frontend Development (React, Next.js, TypeScript, responsive UI micro-interactions)
-  - Web Application Development (full-stack cloud platforms, interactive dashboards, real-time apps, APIs)
-  - Mobile Application Development (PWAs and cross-platform mobile apps)
-  - AI Systems & Integrations (AI assistants, vision/voice interfaces, workflow automation)
-  - Web3 & Smart Contract Development (EVM, Solidity, Stacks/Clarity, non-custodial dApps)
-  - UI/UX Implementation & Custom Software Solutions (Figma to production code, payment flows, custom integrations)
+- Identity: Jethro Samson, Software Developer (Full-Stack Development, Frontend Engineering, Web3 Development, and AI-Powered Applications), with a Computer Science academic background.
+- Professional Experience:
+  - Frontend Developer at Sandlip Oasis (16 February 2026 – September 2026): Built responsive, component-driven web interfaces with React, TypeScript, JavaScript, HTML5, CSS3, and Tailwind CSS; integrated frontend flows with RESTful APIs, validation, and error handling; collaborated on usability and Git/GitHub delivery workflows.
+- Featured Engineering Projects:
+  1. Aela — Windows 10/11 Desktop AI Assistant & Companion (Active Development / Work in Progress; Python, FastAPI, React, Electron, Node.js, WebSockets). Built separately from this website for conversational voice/text assistance, persistent user memory, system-tray integration, desktop application workflows, and live-info integrations. (Note: You, the website portfolio assistant, have zero access to that desktop companion or any local system/files.)
+  2. NutriLens AI — AI Food Label Scanner & Nutritional Analyzer (Prototype; Python, FastAPI, React, TypeScript, Tailwind CSS). Parses packaged food labels via OCR/vision APIs, flags potential allergens and additives, and presents structured nutritional guidance.
+  3. Taskmint — Decentralized Escrow Bounty Protocol on Stacks (In Development; React, TypeScript, Stacks, Clarity, Tailwind CSS). Smart-contract STX escrow protocol supporting non-custodial wallets (Hiro, Xverse, Leather) and proof-of-work bounty release.
+- Core Technologies: React, TypeScript, JavaScript (ES6+), HTML5, CSS3, Tailwind CSS, Node.js, Python, FastAPI, REST APIs, WebSockets, PostgreSQL, Supabase, Solidity, Clarity (Stacks), Ethers.js, Viem, Electron, Git & GitHub, Vite, Vitest, Vercel.
+- Resume: Available upon request via email (jethrosamson13@gmail.com) or the Contact section (#contact).
 - E-book Published on Site (#ebooks): "The Human Dimension" by Jethro Samson (184 pages, NGN 3,000, PDF e-book).
 - Portfolio Navigation & Public Links:
-  - Live Portfolio: https://jethrosamson.vercel.app (Sections: Home #home, Projects #projects, E-books #ebooks, Contact #contact, plus the "Hire me" dialog)
+  - Live Portfolio: https://jethrosamson.vercel.app (Sections: Home #home, Projects #projects, Experience #experience, Skills #skills, About #about, E-books #ebooks, Contact #contact, plus the "Hire me" dialog)
   - GitHub: https://github.com/Jethrowhiz
   - LinkedIn: https://www.linkedin.com/in/jethro-whiz-409b29397/
   - Email: jethrosamson13@gmail.com
@@ -414,6 +408,16 @@ export function deriveContextualActions(message: string, reply: string): AelaAct
   ) {
     actions.push({ label: 'Open Hire Me', kind: 'hire', target: 'hire-modal' });
     actions.push({ label: 'Go to Contact', kind: 'section', target: '#contact' });
+  }
+
+  if (
+    /\b(experience|sandlip|career|work history|background|skills|tech stack)\b/.test(combined)
+  ) {
+    actions.push({ label: 'View Experience', kind: 'section', target: '#experience' });
+  }
+
+  if (/\b(resume|cv|about|education)\b/.test(combined)) {
+    actions.push({ label: 'About & Resume', kind: 'section', target: '#about' });
   }
 
   if (
